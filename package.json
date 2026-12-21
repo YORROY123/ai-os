@@ -1,0 +1,26 @@
+{
+  "name": "ai-os",
+  "version": "0.1.0",
+  "description": "A web-based AI operating system powered by Claude",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "keywords": [
+    "ai",
+    "os",
+    "claude",
+    "anthropic",
+    "web-desktop",
+    "agent"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0"
+  }
+}

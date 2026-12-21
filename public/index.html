@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI OS</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🪐</text></svg>">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="theme-dark wp-aurora">
+  <!-- Boot screen -->
+  <div id="boot">
+    <div class="boot-logo">🪐</div>
+    <div class="boot-title">AI OS</div>
+    <div class="boot-bar"><div></div></div>
+  </div>
+
+  <!-- Desktop -->
+  <main id="desktop">
+    <div id="desktop-icons"></div>
+    <div id="windows"></div>
+  </main>
+
+  <!-- Notifications -->
+  <div id="toasts"></div>
+
+  <!-- Command palette (Ctrl+K) -->
+  <div id="palette" hidden>
+    <div class="palette-box">
+      <div class="palette-head">✨ 告訴 Nova 你想做什麼</div>
+      <input id="palette-input" type="text" autocomplete="off"
+             placeholder="例如：幫我建立一份明天的待辦清單並打開記事本">
+      <div id="palette-output"></div>
+      <div class="palette-hint">Enter 送出 · Esc 關閉 · 對話會同步到「AI 助理」</div>
+    </div>
+  </div>
+
+  <!-- Start menu -->
+  <div id="start-menu" hidden>
+    <div class="start-user">
+      <div class="avatar">🧑‍🚀</div>
+      <div>
+        <div class="start-user-name">訪客</div>
+        <div class="start-user-sub" id="start-model">AI OS</div>
+      </div>
+    </div>
+    <div id="start-apps"></div>
+    <div class="start-footer">
+      <button id="btn-restart" title="重新開機">⟳ 重新開機</button>
+    </div>
+  </div>
+
+  <!-- Taskbar -->
+  <footer id="taskbar">
+    <button id="start-btn" title="開始">🪐</button>
+    <button id="ask-btn" title="Ctrl+K">✨ 問 Nova… <kbd>Ctrl K</kbd></button>
+    <div id="task-items"></div>
+    <div id="tray">
+      <span id="tray-theme" title="切換主題">🌓</span>
+      <span id="clock"></span>
+    </div>
+  </footer>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>
