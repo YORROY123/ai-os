@@ -40,7 +40,7 @@
 需要 **Windows** 和 **Node.js 18 以上**。
 
 ```bash
-git clone https://github.com/<you>/ai-os.git
+git clone https://github.com/YORROY123/ai-os.git
 cd ai-os
 npm install
 

@@ -353,7 +353,7 @@ namespace NovaLive
                         ImageCodecInfo jpeg = null;
                         foreach (ImageCodecInfo ci in ImageCodecInfo.GetImageEncoders()) if (ci.MimeType == "image/jpeg") jpeg = ci;
                         EncoderParameters ep = new EncoderParameters(1);
-                        ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 80L);
+                        ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 70L);
                         outBmp.Save(ms, jpeg, ep);
                         return Convert.ToBase64String(ms.ToArray());
                     }

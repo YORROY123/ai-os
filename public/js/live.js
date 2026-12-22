@@ -18,6 +18,7 @@ let rec = null, recOn = false, hearing = false;
 let speakingUntil = 0;
 let pendingHeadsUp = null;   // { resolve }
 let reply = "";
+let starting = null;         // Promise while the control host is starting
 
 // ---------- The bar ----------
 const orb = h("div", { class: "lv-orb idle" }, h("i"), h("i"), h("i"));
@@ -166,6 +167,8 @@ async function command(text, spoken = false) {
 const waitIdle = () => new Promise((r) => { const t = setInterval(() => { if (!ai.isBusy()) { clearInterval(t); r(); } }, 60); });
 
 async function run(text) {
+  if (starting) await starting; // typed before the start finished
+  if (!active) return;
   speechSynthesis.cancel();
   reply = "";
   steps.replaceChildren();
@@ -289,13 +292,20 @@ export async function startLive() {
   await openFloating(); // right after the click, while the page still has user activation
   paintToggles();
   state("thinking", "啟動中…", "");
-  const res = await api("/api/live/start", { method: "POST", body: "{}" }).then((r) => r.json()).catch((e) => ({ ok: false, error: e.message }));
-  if (!res.ok) {
-    notify("無法開始即時模式", res.error || "");
-    return stopLive();
+  let finish;
+  starting = new Promise((r) => (finish = r));
+  try {
+    const res = await api("/api/live/start", { method: "POST", body: "{}" }).then((r) => r.json()).catch((e) => ({ ok: false, error: e.message }));
+    if (!res.ok) {
+      notify("無法開始即時模式", res.error || "");
+      return stopLive();
+    }
+    await api("/api/live/stop", { method: "POST", body: "{}" }).catch(() => {}); // glow only while Nova works
+    ai.setLive(true);
+  } finally {
+    starting = null;
+    finish();
   }
-  await api("/api/live/stop", { method: "POST", body: "{}" }).catch(() => {}); // glow only while Nova works
-  ai.setLive(true);
   listenEvents();
   if (prefs.mic) startRec();
   state("idle", "我在，想要我做什麼？", SR && prefs.mic ? "直接說話就可以，例如「幫我打開小畫家畫一個笑臉」" : "在下面輸入指令");

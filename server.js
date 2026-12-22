@@ -54,6 +54,10 @@ const LIVE_PROMPT = `
 - 使用者移動滑鼠或連按兩次 Esc 代表收回控制權，工具會回報錯誤，這時就停下，簡短回報做到哪裡。
 - 回覆會被唸出來：做事時偶爾用一句短話說你在做什麼；完成後一兩句話總結，不要用表格或長清單。`;
 
+const LIVE_OFF_PROMPT = `
+
+【即時模式目前關閉】不要使用 computer 工具組（screenshot、點按、打字…）。需要看螢幕或操作滑鼠時，請使用者按工作列的「即時模式」。`;
+
 const APPS = ["assistant", "notes", "files", "terminal", "settings", "calculator", "mycomputer", "timemachine"];
 const WALLPAPERS = ["stars", "aurora", "sunset", "ocean", "forest", "midnight", "candy"];
 
@@ -253,7 +257,7 @@ const MEMBER_LABELS = {
   type: (i) => `輸入「${String(i.text || "").slice(0, 24)}${String(i.text || "").length > 24 ? "…" : ""}」`,
   key: (i) => `按下 ${i.text}`, hold_key: (i) => `按住 ${i.text}`, wait: () => "等待畫面",
 };
-export const memberLabel = (name, input = {}) => (MEMBER_LABELS[name] ? MEMBER_LABELS[name](input) : name);
+const memberLabel = (name, input = {}) => (MEMBER_LABELS[name] ? MEMBER_LABELS[name](input) : name);
 
 async function handleComputer(req, res, name) {
   let input;
@@ -289,7 +293,7 @@ async function handleLive(req, res, action) {
 async function handleChat(req, res) {
   let body;
   try {
-    body = await readJson(req);
+    body = await readJson(req, 30 * 1024 * 1024); // live sessions carry screenshots
   } catch (err) {
     res.writeHead(400, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: err.message }));
@@ -297,6 +301,9 @@ async function handleChat(req, res) {
   }
   const messages = Array.isArray(body?.messages) ? body.messages : null;
   const live = body?.live === true && liveStatus().running;
+  // A conversation that used the computer toolset must keep declaring it, or
+  // the API rejects the old tool calls; outside Live mode Nova is told not to use it.
+  const usedComputer = messages.some((m) => Array.isArray(m.content) && m.content.some((b) => b?.toolset_name === "computer"));
   if (!messages || messages.length === 0) {
     res.writeHead(400, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: "messages is required" }));
@@ -323,8 +330,8 @@ async function handleChat(req, res) {
       fallbacks: "default",
       thinking: { type: "adaptive" },
       output_config: { effort: EFFORT },
-      system: [{ type: "text", text: SYSTEM_PROMPT + (live ? LIVE_PROMPT : ""), cache_control: { type: "ephemeral" } }],
-      tools: live ? [...TOOLS, { type: "computer_toolset_20260801" }] : TOOLS.filter((t) => t.name !== "heads_up"),
+      system: [{ type: "text", text: SYSTEM_PROMPT + (live ? LIVE_PROMPT : usedComputer ? LIVE_OFF_PROMPT : ""), cache_control: { type: "ephemeral" } }],
+      tools: live || usedComputer ? [...TOOLS, { type: "computer_toolset_20260801" }] : TOOLS,
       messages: withCacheBreakpoint(messages),
     });
 
