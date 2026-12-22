@@ -46,7 +46,20 @@ namespace NovaLive
         [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder sb, int max);
+        [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint mapType);
+        [DllImport("user32.dll")] public static extern bool GetCursorInfo(ref CURSORINFO ci);
+        [DllImport("user32.dll")] public static extern bool GetIconInfo(IntPtr icon, out ICONINFO info);
+        [DllImport("user32.dll")] public static extern bool DrawIconEx(IntPtr hdc, int x, int y, IntPtr icon, int w, int h, uint step, IntPtr brush, uint flags);
+        [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr obj);
+        [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+        [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr desk);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetUserObjectInformation(IntPtr obj, int index, StringBuilder buf, int len, out int needed);
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CURSORINFO { public int cbSize; public int flags; public IntPtr hCursor; public POINT pt; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ICONINFO { public bool fIcon; public int xHotspot; public int yHotspot; public IntPtr hbmMask; public IntPtr hbmColor; }
 
     // Click-through, never-focused, always-on-top frame around the screen.
     class Overlay : Form
@@ -158,8 +171,68 @@ namespace NovaLive
         static volatile bool acting = false;  // an injected action is running
         static DateTime actionEnd = DateTime.MinValue;
         static POINT expected;
+        static volatile bool movingMouse = false; // this action moves the pointer itself
+        static volatile bool sendingEsc = false;  // this action presses Esc itself
+        // Keys and buttons we pressed and have not released yet: always released
+        // on hand-back, errors and exit, so nothing stays stuck on the real desktop.
+        static readonly List<ushort> heldKeys = new List<ushort>();
+        static readonly List<string> heldButtons = new List<string>();
+        static readonly object heldLock = new object();
+        // Foreground window bookkeeping: if focus moves to another window on its
+        // own (not because of Nova), typing is refused until Nova looks again.
+        static IntPtr fgKnown = IntPtr.Zero;
+        static volatile bool fgChanged = false;
+        static string fgChangedTitle = "";
 
-        static void Emit(string line) { lock (outLock) { Console.Out.WriteLine(line); Console.Out.Flush(); } }
+        // Transport: stdin/stdout by default; in Sandbox mode a shared folder
+        // (<io>\in\*.cmd from the host, <io>\out\*.txt back), no network.
+        static string ioDir = null;
+        static long outSeq = 0;
+
+        static void Emit(string line)
+        {
+            lock (outLock)
+            {
+                if (ioDir == null) { Console.Out.WriteLine(line); Console.Out.Flush(); return; }
+                outSeq++;
+                string name = Path.Combine(ioDir, "out", outSeq.ToString("D12") + ".txt");
+                File.WriteAllText(name + ".tmp", line, new UTF8Encoding(false));
+                File.Move(name + ".tmp", name);
+            }
+        }
+
+        public static void RunFiles(string dir)
+        {
+            ioDir = dir;
+            Directory.CreateDirectory(Path.Combine(dir, "in"));
+            Directory.CreateDirectory(Path.Combine(dir, "out"));
+            Thread hb = new Thread(delegate ()
+            {
+                while (true) { try { File.WriteAllText(Path.Combine(dir, "heartbeat"), DateTime.UtcNow.ToString("o")); } catch { } Thread.Sleep(1000); }
+            });
+            hb.IsBackground = true;
+            hb.Start();
+            Run();
+        }
+
+        static string ReadCommand()
+        {
+            if (ioDir == null) return Console.In.ReadLine();
+            string inbox = Path.Combine(ioDir, "in");
+            while (true)
+            {
+                string[] files = Directory.GetFiles(inbox, "*.cmd");
+                if (files.Length > 0)
+                {
+                    Array.Sort(files, StringComparer.Ordinal);
+                    string text = File.ReadAllText(files[0], Encoding.UTF8);
+                    File.Delete(files[0]);
+                    if (text.Trim() == "exit") return null;
+                    return text.TrimEnd('\r', '\n');
+                }
+                Thread.Sleep(15);
+            }
+        }
         static string B64(string s) { return Convert.ToBase64String(Encoding.UTF8.GetBytes(s)); }
         static string Un64(string s) { return Encoding.UTF8.GetString(Convert.FromBase64String(s)); }
 
@@ -190,9 +263,9 @@ namespace NovaLive
 
             Emit("ready\t" + Sw() + "\t" + Sh() + "\t" + screen.Width + "\t" + screen.Height);
 
-            Console.InputEncoding = Encoding.UTF8;
+            if (ioDir == null) Console.InputEncoding = Encoding.UTF8;
             string line;
-            while ((line = Console.In.ReadLine()) != null)
+            while ((line = ReadCommand()) != null)
             {
                 if (line.Length == 0) continue;
                 string[] a = line.Split('\t');
@@ -207,6 +280,38 @@ namespace NovaLive
                     Emit(id + "\terr\t" + B64(ex.Message));
                 }
             }
+            ReleaseAll();
+        }
+
+        static void ReleaseAll()
+        {
+            lock (heldLock)
+            {
+                for (int i = heldButtons.Count - 1; i >= 0; i--) RawMouse(heldButtons[i], false);
+                heldButtons.Clear();
+                for (int i = heldKeys.Count - 1; i >= 0; i--) RawKey(heldKeys[i], true);
+                heldKeys.Clear();
+            }
+        }
+
+        static bool SecureDesktop()
+        {
+            IntPtr d = Native.OpenInputDesktop(0, false, 0x0001);
+            if (d == IntPtr.Zero) return true;
+            try
+            {
+                StringBuilder sb = new StringBuilder(256); int n;
+                if (!Native.GetUserObjectInformation(d, 2, sb, 512, out n)) return false;
+                return !string.Equals(sb.ToString(), "Default", StringComparison.OrdinalIgnoreCase);
+            }
+            finally { Native.CloseDesktop(d); }
+        }
+
+        static string Title(IntPtr h)
+        {
+            StringBuilder sb = new StringBuilder(512);
+            Native.GetWindowText(h, sb, 512);
+            return sb.ToString();
         }
 
         static int Sw() { return (int)Math.Round(screen.Width * scale); }
@@ -226,10 +331,13 @@ namespace NovaLive
             string cmd = a[1];
             switch (cmd)
             {
-                case "arm": armed = true; Remember(); Ui(delegate { overlay.Show(); }); return "armed";
-                case "disarm": armed = false; Ui(delegate { overlay.Hide(); }); return "disarmed";
+                case "arm": armed = true; Remember(); fgKnown = Native.GetForegroundWindow(); fgChanged = false; Ui(delegate { overlay.Show(); }); return "armed";
+                case "disarm": armed = false; ReleaseAll(); Ui(delegate { overlay.Hide(); }); return "disarmed";
                 case "label": { string l = Un64(a[2]); Ui(delegate { overlay.Label = l; }); return "ok"; }
-                case "screenshot": return Shot(null);
+                case "screenshot":
+                    if (SecureDesktop()) throw new Exception(SecureMsg);
+                    fgKnown = Native.GetForegroundWindow(); fgChanged = false;
+                    return Shot(null);
                 case "zoom": return Shot(a);
                 case "cursor":
                     {
@@ -237,29 +345,40 @@ namespace NovaLive
                         if (!screen.Contains(p.X, p.Y)) return "游標目前在另一個螢幕上（Nova 只看得到主螢幕）。用 mouse_move 把它移回主螢幕。";
                         return "X=" + (int)Math.Round((p.X - screen.Left) * scale) + ",Y=" + (int)Math.Round((p.Y - screen.Top) * scale);
                     }
-                case "foreground":
-                    {
-                        StringBuilder sb = new StringBuilder(512);
-                        Native.GetWindowText(Native.GetForegroundWindow(), sb, 512);
-                        return sb.ToString();
-                    }
+                case "foreground": return Title(Native.GetForegroundWindow());
             }
 
+            if (!armed) throw new Exception("使用者已經收回控制權，動作沒有執行。");
+            if (SecureDesktop()) throw new Exception(SecureMsg);
+            if ((cmd == "type" || cmd == "key" || cmd == "hold") && fgChanged)
+                throw new Exception("你上次看畫面之後，前景視窗自己變成了「" + fgChangedTitle + "」（不是你造成的）。為了避免打字打到錯的地方，這個動作沒有執行；請先 screenshot 確認再繼續。");
+
+            movingMouse = cmd == "move" || cmd == "click" || cmd == "drag" || cmd == "scroll";
+            sendingEsc = (cmd == "key" || cmd == "hold") && a.Length > 2 && Un64(a[2]).ToLowerInvariant().Contains("esc");
             acting = true;
             try
             {
                 switch (cmd)
                 {
-                    case "move": { Point p = ToScreen(a[2], a[3]); Native.SetCursorPos(p.X, p.Y); break; }
+                    case "move": { Point p = ToScreen(a[2], a[3]); MoveTo(p); break; }
                     case "click":
                         {
                             // a: id click button count x|"" y|"" mods
-                            if (a[4].Length > 0) { Point p = ToScreen(a[4], a[5]); Native.SetCursorPos(p.X, p.Y); Thread.Sleep(30); }
+                            if (a[4].Length > 0) { Point p = ToScreen(a[4], a[5]); MoveTo(p); Thread.Sleep(30); }
                             List<ushort> mods = Mods(Un64(a[6]));
-                            foreach (ushort m in mods) Key(m, false);
                             int n = int.Parse(a[3]);
-                            for (int i = 0; i < n; i++) { Mouse(a[2], true); Mouse(a[2], false); if (i < n - 1) Thread.Sleep(40); }
-                            for (int i = mods.Count - 1; i >= 0; i--) Key(mods[i], true);
+                            // Modifiers + down/up go in one SendInput batch per click, so the
+                            // user's own input can't land in the middle of it.
+                            for (int i = 0; i < n; i++)
+                            {
+                                List<INPUT> batch = new List<INPUT>();
+                                if (i == 0) foreach (ushort m in mods) batch.Add(KeyInput(m, false));
+                                batch.Add(MouseInput(a[2], true));
+                                batch.Add(MouseInput(a[2], false));
+                                if (i == n - 1) for (int k = mods.Count - 1; k >= 0; k--) batch.Add(KeyInput(mods[k], true));
+                                SendBatch(batch);
+                                if (i < n - 1) Thread.Sleep(60);
+                            }
                             PulseAtCursor();
                             break;
                         }
@@ -270,9 +389,9 @@ namespace NovaLive
                             Point s = ToScreen(a[2], a[3]), d = ToScreen(a[4], a[5]);
                             List<ushort> mods = Mods(Un64(a[6]));
                             foreach (ushort m in mods) Key(m, false);
-                            Native.SetCursorPos(s.X, s.Y); Thread.Sleep(40);
+                            MoveTo(s); Thread.Sleep(40);
                             Mouse("left", true);
-                            for (int i = 1; i <= 12; i++) { Native.SetCursorPos(s.X + (d.X - s.X) * i / 12, s.Y + (d.Y - s.Y) * i / 12); Thread.Sleep(15); }
+                            for (int i = 1; i <= 20 && armed; i++) { Native.SetCursorPos(s.X + (d.X - s.X) * i / 20, s.Y + (d.Y - s.Y) * i / 20); Thread.Sleep(20); }
                             Mouse("left", false);
                             for (int i = mods.Count - 1; i >= 0; i--) Key(mods[i], true);
                             PulseAtCursor();
@@ -280,14 +399,14 @@ namespace NovaLive
                         }
                     case "scroll":
                         {
-                            if (a[4].Length > 0) { Point p = ToScreen(a[4], a[5]); Native.SetCursorPos(p.X, p.Y); Thread.Sleep(30); }
+                            if (a[4].Length > 0) { Point p = ToScreen(a[4], a[5]); MoveTo(p); Thread.Sleep(30); }
                             List<ushort> mods = Mods(Un64(a[6]));
                             foreach (ushort m in mods) Key(m, false);
                             int amount = int.Parse(a[3]);
                             string dir = a[2];
                             bool horiz = dir == "left" || dir == "right";
                             int delta = (dir == "up" || dir == "right") ? 120 : -120;
-                            for (int i = 0; i < amount; i++) { Wheel(delta, horiz); Thread.Sleep(20); }
+                            for (int i = 0; i < amount && armed; i++) { Wheel(delta, horiz); Thread.Sleep(20); }
                             for (int i = mods.Count - 1; i >= 0; i--) Key(mods[i], true);
                             break;
                         }
@@ -302,14 +421,32 @@ namespace NovaLive
                     default: throw new Exception("未知的指令：" + cmd);
                 }
             }
+            catch
+            {
+                if (cmd != "down") ReleaseAll(); // never leave anything stuck down after a failure
+                throw;
+            }
             finally
             {
                 Thread.Sleep(60);
                 Remember();
+                fgKnown = Native.GetForegroundWindow();
                 actionEnd = DateTime.Now;
                 acting = false;
+                movingMouse = false;
+                sendingEsc = false;
             }
             return "OK";
+        }
+
+        const string SecureMsg = "現在是安全桌面（系統管理員權限 UAC 視窗或鎖定畫面），Nova 看不到也不能操作。請使用者自己處理完再繼續。";
+
+        static void MoveTo(Point p)
+        {
+            Native.SetCursorPos(p.X, p.Y);
+            POINT now; Native.GetCursorPos(out now);
+            if (Math.Abs(now.X - p.X) > 2 || Math.Abs(now.Y - p.Y) > 2)
+                throw new Exception("滑鼠沒有移到目標位置，可能被系統管理員權限的視窗擋住了。動作沒有執行。");
         }
 
         static void Ui(MethodInvoker f) { if (overlay != null && overlay.IsHandleCreated) overlay.Invoke(f); }
@@ -325,8 +462,7 @@ namespace NovaLive
                 {
                     g.CopyFromScreen(screen.Left, screen.Top, 0, 0, screen.Size, CopyPixelOperation.SourceCopy);
                     // Draw the mouse pointer so Nova can see where it is.
-                    POINT c; Native.GetCursorPos(out c);
-                    try { Cursors.Default.Draw(g, new Rectangle(c.X - screen.Left, c.Y - screen.Top, 32, 32)); } catch { }
+                    DrawCursor(g);
                 }
                 Rectangle src = new Rectangle(0, 0, screen.Width, screen.Height);
                 int ow = Sw(), oh = Sh();
@@ -361,20 +497,85 @@ namespace NovaLive
             }
         }
 
+        // The real pointer shape (arrow, I-beam, hand...) at its hotspot.
+        static void DrawCursor(Graphics g)
+        {
+            try
+            {
+                CURSORINFO ci = new CURSORINFO(); ci.cbSize = Marshal.SizeOf(typeof(CURSORINFO));
+                if (!Native.GetCursorInfo(ref ci) || (ci.flags & 1) == 0 || ci.hCursor == IntPtr.Zero) return;
+                ICONINFO ii;
+                int hx = 0, hy = 0;
+                if (Native.GetIconInfo(ci.hCursor, out ii))
+                {
+                    hx = ii.xHotspot; hy = ii.yHotspot;
+                    if (ii.hbmMask != IntPtr.Zero) Native.DeleteObject(ii.hbmMask);
+                    if (ii.hbmColor != IntPtr.Zero) Native.DeleteObject(ii.hbmColor);
+                }
+                IntPtr hdc = g.GetHdc();
+                try { Native.DrawIconEx(hdc, ci.pt.X - screen.Left - hx, ci.pt.Y - screen.Top - hy, ci.hCursor, 0, 0, 0, IntPtr.Zero, 3); }
+                finally { g.ReleaseHdc(hdc); }
+            }
+            catch { }
+        }
+
         // ---- Input injection ----
         const uint INPUT_MOUSE = 0, INPUT_KEYBOARD = 1;
         const uint KEYUP = 0x2, UNICODE = 0x4, EXTENDED = 0x1;
 
-        static void Send(INPUT i) { Native.SendInput(1, new INPUT[] { i }, Marshal.SizeOf(typeof(INPUT))); }
+        static void Send(INPUT i) { SendBatch(new List<INPUT> { i }); }
 
-        static void Mouse(string button, bool down)
+        // One SendInput call; a short count means Windows blocked the input
+        // (an elevated window has focus, or the secure desktop is up).
+        static void SendBatch(List<INPUT> batch)
+        {
+            if (batch.Count == 0) return;
+            foreach (INPUT i in batch) Track(i);
+            uint sent = Native.SendInput((uint)batch.Count, batch.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+            if (sent < batch.Count)
+            {
+                ReleaseAll();
+                throw new Exception("Windows 擋下了模擬的滑鼠鍵盤輸入（可能是系統管理員權限的視窗在前景）。動作可能只做了一部分，請先 screenshot 確認。");
+            }
+        }
+
+        // Keep the held-input ledger in step with what we send.
+        static void Track(INPUT i)
+        {
+            lock (heldLock)
+            {
+                if (i.type == INPUT_KEYBOARD && (i.U.ki.dwFlags & UNICODE) == 0)
+                {
+                    if ((i.U.ki.dwFlags & KEYUP) != 0) heldKeys.Remove(i.U.ki.wVk);
+                    else if (!heldKeys.Contains(i.U.ki.wVk)) heldKeys.Add(i.U.ki.wVk);
+                }
+                else if (i.type == INPUT_MOUSE)
+                {
+                    uint f = i.U.mi.dwFlags;
+                    if ((f & 0x0002u) != 0) heldButtons.Add("left");
+                    if ((f & 0x0004u) != 0) heldButtons.Remove("left");
+                    if ((f & 0x0008u) != 0) heldButtons.Add("right");
+                    if ((f & 0x0010u) != 0) heldButtons.Remove("right");
+                    if ((f & 0x0020u) != 0) heldButtons.Add("middle");
+                    if ((f & 0x0040u) != 0) heldButtons.Remove("middle");
+                }
+            }
+        }
+
+        static INPUT MouseInput(string button, bool down)
         {
             uint f;
             if (button == "right") f = down ? 0x0008u : 0x0010u;
             else if (button == "middle") f = down ? 0x0020u : 0x0040u;
             else f = down ? 0x0002u : 0x0004u;
             INPUT i = new INPUT(); i.type = INPUT_MOUSE; i.U.mi.dwFlags = f;
-            Send(i);
+            return i;
+        }
+
+        static void Mouse(string button, bool down) { Send(MouseInput(button, down)); }
+        static void RawMouse(string button, bool down)
+        {
+            Native.SendInput(1, new INPUT[] { MouseInput(button, down) }, Marshal.SizeOf(typeof(INPUT)));
         }
 
         static void Wheel(int delta, bool horizontal)
@@ -387,24 +588,40 @@ namespace NovaLive
 
         static readonly HashSet<ushort> Extended = new HashSet<ushort> { 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5C, 0xA3, 0xA5, 0x6F, 0x90 };
 
-        static void Key(ushort vk, bool up)
+        static INPUT KeyInput(ushort vk, bool up)
         {
             INPUT i = new INPUT(); i.type = INPUT_KEYBOARD;
             i.U.ki.wVk = vk;
+            i.U.ki.wScan = (ushort)Native.MapVirtualKey(vk, 0); // apps that read scan codes
             i.U.ki.dwFlags = (up ? KEYUP : 0) | (Extended.Contains(vk) ? EXTENDED : 0);
-            Send(i);
+            return i;
+        }
+        static void Key(ushort vk, bool up) { Send(KeyInput(vk, up)); }
+        static void RawKey(ushort vk, bool up)
+        {
+            Native.SendInput(1, new INPUT[] { KeyInput(vk, up) }, Marshal.SizeOf(typeof(INPUT)));
         }
 
         static void TypeText(string text)
         {
-            foreach (char ch in text)
+            for (int idx = 0; idx < text.Length; idx++)
             {
+                if (!armed) throw new Exception("使用者收回了控制權，只打了前 " + idx + " 個字。");
+                char ch = text[idx];
                 if (ch == '\r') continue;
                 if (ch == '\n') { Key(0x0D, false); Key(0x0D, true); continue; }
                 if (ch == '\t') { Key(0x09, false); Key(0x09, true); continue; }
-                INPUT d = new INPUT(); d.type = INPUT_KEYBOARD; d.U.ki.wScan = ch; d.U.ki.dwFlags = UNICODE;
-                INPUT u = d; u.U.ki.dwFlags = UNICODE | KEYUP;
-                Native.SendInput(2, new INPUT[] { d, u }, Marshal.SizeOf(typeof(INPUT)));
+                if (ch == '\b') { Key(0x08, false); Key(0x08, true); continue; }
+                List<INPUT> batch = new List<INPUT>();
+                int units = char.IsHighSurrogate(ch) && idx + 1 < text.Length ? 2 : 1; // keep emoji pairs together
+                for (int k = 0; k < units; k++)
+                {
+                    INPUT d = new INPUT(); d.type = INPUT_KEYBOARD; d.U.ki.wScan = text[idx + k]; d.U.ki.dwFlags = UNICODE;
+                    INPUT u = d; u.U.ki.dwFlags = UNICODE | KEYUP;
+                    batch.Add(d); batch.Add(u);
+                }
+                idx += units - 1;
+                SendBatch(batch);
                 Thread.Sleep(4);
             }
         }
@@ -432,9 +649,14 @@ namespace NovaLive
                 if (p.Length == 0) { if (combo.EndsWith("+")) keys.Add(0xBB); continue; }
                 keys.Add(Vk(p));
             }
-            foreach (ushort k in keys) Key(k, false);
-            if (holdMs > 0) Thread.Sleep(Math.Min(holdMs, 300000));
-            for (int i = keys.Count - 1; i >= 0; i--) Key(keys[i], true);
+            List<INPUT> down = new List<INPUT>(), up = new List<INPUT>();
+            foreach (ushort k in keys) down.Add(KeyInput(k, false));
+            for (int i = keys.Count - 1; i >= 0; i--) up.Add(KeyInput(keys[i], true));
+            if (holdMs <= 0) { down.AddRange(up); SendBatch(down); return; }
+            SendBatch(down);
+            DateTime until = DateTime.Now.AddMilliseconds(Math.Min(holdMs, 300000));
+            while (DateTime.Now < until && armed) Thread.Sleep(20); // hand-back cuts a hold short
+            SendBatch(up);
         }
 
         static readonly Dictionary<string, ushort> Names = BuildNames();
@@ -487,28 +709,45 @@ namespace NovaLive
             {
                 Thread.Sleep(30);
                 if (!armed) { escWasDown = false; continue; }
-                bool injecting = acting || (DateTime.Now - actionEnd).TotalMilliseconds < 250;
+                bool settling = (DateTime.Now - actionEnd).TotalMilliseconds < 250;
 
+                // Esc twice: ignored only while Nova itself is pressing Esc.
                 bool escDown = (Native.GetAsyncKeyState(0x1B) & 0x8000) != 0;
-                if (escDown && !escWasDown && !injecting)
+                if (escDown && !escWasDown && !sendingEsc && !(settling && !acting && lastActionEsc))
                 {
-                    if ((DateTime.Now - lastEsc).TotalMilliseconds < 700) { armed = false; Ui(delegate { overlay.Hide(); }); Emit("ev\tesc2\t"); lastEsc = DateTime.MinValue; }
+                    if ((DateTime.Now - lastEsc).TotalMilliseconds < 700) { HandBack("esc2", ""); lastEsc = DateTime.MinValue; }
                     else lastEsc = DateTime.Now;
                 }
                 escWasDown = escDown;
+                if (acting) lastActionEsc = sendingEsc;
 
-                if (!injecting && armed)
+                // Mouse moved by someone else: checked even while Nova types.
+                if (armed && !movingMouse && !(settling && lastActionMoved))
                 {
                     POINT p; Native.GetCursorPos(out p);
                     int dx = p.X - expected.X, dy = p.Y - expected.Y;
-                    if (dx * dx + dy * dy > 30 * 30)
-                    {
-                        armed = false;
-                        Ui(delegate { overlay.Hide(); });
-                        Emit("ev\ttakeover\t" + p.X + "," + p.Y);
-                    }
+                    if (dx * dx + dy * dy > 30 * 30) HandBack("takeover", p.X + "," + p.Y);
+                }
+                if (acting) lastActionMoved = movingMouse;
+
+                // Focus moving to another window on its own (a pop-up, the user's click).
+                IntPtr fg = Native.GetForegroundWindow();
+                if (fg != fgKnown && fg != IntPtr.Zero)
+                {
+                    if (acting || (DateTime.Now - actionEnd).TotalMilliseconds < 1500) fgKnown = fg; // caused by Nova
+                    else { fgChanged = true; fgChangedTitle = Title(fg); fgKnown = fg; }
                 }
             }
+        }
+
+        static volatile bool lastActionEsc = false, lastActionMoved = false;
+
+        static void HandBack(string why, string detail)
+        {
+            armed = false;
+            ReleaseAll();
+            Ui(delegate { overlay.Hide(); });
+            Emit("ev\t" + why + "\t" + detail);
         }
     }
 }

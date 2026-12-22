@@ -344,3 +344,4 @@ kbd { font-family: var(--mono); font-size: 11px; padding: 1px 5px; border: 1px s
 .lv-hu-text small { display: block; font-size: 11px; color: #ffcf8a; font-weight: 500; }
 .lv-hu-cancel { width: auto; padding: 0 14px; background: #ffb347; color: #241a12; font-weight: 700; }
 @media (prefers-reduced-motion: reduce) { .lv-orb, .lv-orb i, .live-dot { animation: none !important; } }
+.lv-mode.on { background: rgba(120, 230, 160, .22); }

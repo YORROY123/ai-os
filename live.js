@@ -3,15 +3,24 @@
 // (Esc twice / user moved the mouse) to the browser.
 
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, readdir, readFile, rm, writeFile, rename, copyFile, stat } from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { EventEmitter } from "node:events";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const liveEvents = new EventEmitter();
 
-let proc = null;
-let ready = null;        // Promise<{width,height,realWidth,realHeight}>
+// Windows Sandbox: a clean, disposable Windows that Nova drives instead of
+// the user's own desktop. It talks to us only through a shared folder.
+const SANDBOX_EXE = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsSandbox.exe");
+export const sandboxAvailable = () => process.platform === "win32" && existsSync(SANDBOX_EXE);
+const SANDBOX_DIR = path.join(process.env.LOCALAPPDATA || os.tmpdir(), "ai-os", "sandbox");
+
+let host = null;         // { sandbox, send(line), stop() }
+let ready = null;        // Promise<display>
 let display = null;
 let seq = 0;
 const pending = new Map();
@@ -20,44 +29,136 @@ let armed = false;
 const b64 = (s) => Buffer.from(String(s ?? ""), "utf8").toString("base64");
 const unb64 = (s) => Buffer.from(s || "", "base64").toString("utf8");
 
-function start() {
-  if (ready) return ready;
-  if (process.platform !== "win32") return (ready = Promise.reject(new Error("即時模式目前只支援 Windows")));
-  ready = new Promise((resolve, reject) => {
-    const script = "Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition ([IO.File]::ReadAllText($env:AIOS_LIVE_SRC, [Text.Encoding]::UTF8)); [NovaLive.Host]::Run()";
-    proc = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
-      env: { ...process.env, AIOS_LIVE_SRC: path.join(here, "live-host.cs") },
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    let buf = "", errText = "";
-    proc.stdout.setEncoding("utf8");
-    proc.stdout.on("data", (chunk) => {
-      buf += chunk;
-      let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, i).replace(/\r$/, "");
-        buf = buf.slice(i + 1);
-        onLine(line, resolve);
-      }
-    });
-    proc.stderr.on("data", (d) => { errText += d; });
-    proc.on("exit", (code) => {
-      const err = new Error(`即時模式程序結束（${code}）${errText ? "：" + errText.slice(0, 500) : ""}`);
-      for (const p of pending.values()) p.reject(err);
-      pending.clear();
-      proc = null; ready = null; display = null; armed = false;
-      reject(err);
-      liveEvents.emit("event", { type: "stopped" });
-    });
+function hostGone(message) {
+  const err = new Error(message);
+  for (const p of pending.values()) p.reject(err);
+  pending.clear();
+  host = null; ready = null; display = null; armed = false;
+  liveEvents.emit("event", { type: "stopped" });
+  return err;
+}
+
+const ADD_TYPE = "Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition ([IO.File]::ReadAllText($env:AIOS_LIVE_SRC, [Text.Encoding]::UTF8));";
+
+// The user's own desktop: a PowerShell child, stdin/stdout.
+function startLocal(resolve, reject) {
+  const proc = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", `${ADD_TYPE} [NovaLive.Host]::Run()`], {
+    env: { ...process.env, AIOS_LIVE_SRC: path.join(here, "live-host.cs") },
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"],
   });
+  const me = { sandbox: false, send: (line) => proc.stdin.write(line + "\n"), stop: () => proc.kill() };
+  host = me;
+  let buf = "", errText = "";
+  proc.stdout.setEncoding("utf8");
+  proc.stdout.on("data", (chunk) => {
+    buf += chunk;
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i).replace(/\r$/, "");
+      buf = buf.slice(i + 1);
+      onLine(line, resolve);
+    }
+  });
+  proc.stderr.on("data", (d) => { errText += d; });
+  proc.on("exit", (code) => host === me && reject(hostGone(`即時模式程序結束（${code}）${errText ? "：" + errText.slice(0, 500) : ""}`)));
+}
+
+// Windows Sandbox: read-only code folder + a read-write io folder, nothing else.
+async function startSandbox(resolve, reject) {
+  // AIOS_SANDBOX_SELFTEST=1 runs the same shared-folder host on this desktop
+  // (for testing the transport on machines without Windows Sandbox).
+  const selftest = process.env.AIOS_SANDBOX_SELFTEST === "1";
+  if (!selftest && !sandboxAvailable()) {
+    throw new Error("這台電腦還沒開啟「Windows 沙箱」。請用系統管理員身分開 PowerShell 執行：Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All，重新開機後再試（需要 Windows 專業版或企業版）。");
+  }
+  const code = path.join(SANDBOX_DIR, "code"), io = path.join(SANDBOX_DIR, "io");
+  await rm(io, { recursive: true, force: true });
+  await mkdir(path.join(io, "in"), { recursive: true });
+  await mkdir(path.join(io, "out"), { recursive: true });
+  await mkdir(code, { recursive: true });
+  await copyFile(path.join(here, "live-host.cs"), path.join(code, "live-host.cs"));
+  await writeFile(path.join(code, "boot.ps1"),
+    `$env:AIOS_LIVE_SRC = 'C:\\aios\\live-host.cs'\r\n${ADD_TYPE}\r\n[NovaLive.Host]::RunFiles('C:\\aios-io')\r\n`, "utf8");
+  const xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const wsb = `<Configuration>
+  <VGpu>Enable</VGpu>
+  <Networking>Enable</Networking>
+  <ClipboardRedirection>Disable</ClipboardRedirection>
+  <PrinterRedirection>Disable</PrinterRedirection>
+  <AudioInput>Disable</AudioInput>
+  <VideoInput>Disable</VideoInput>
+  <MemoryInMB>4096</MemoryInMB>
+  <MappedFolders>
+    <MappedFolder><HostFolder>${xml(code)}</HostFolder><SandboxFolder>C:\\aios</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>
+    <MappedFolder><HostFolder>${xml(io)}</HostFolder><SandboxFolder>C:\\aios-io</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>
+  </MappedFolders>
+  <LogonCommand><Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\\aios\\boot.ps1</Command></LogonCommand>
+</Configuration>`;
+  const wsbPath = path.join(SANDBOX_DIR, "nova.wsb");
+  await writeFile(wsbPath, wsb, "utf8");
+  if (selftest) {
+    spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `${ADD_TYPE} [NovaLive.Host]::RunFiles($env:AIOS_IO)`], {
+      env: { ...process.env, AIOS_LIVE_SRC: path.join(code, "live-host.cs"), AIOS_IO: io }, windowsHide: true, stdio: "ignore",
+    });
+  } else {
+    spawn(SANDBOX_EXE, [wsbPath], { detached: true, stdio: "ignore" }).unref();
+  }
+
+  let inSeq = 0;
+  let outSeen = new Set(), beatOk = Date.now(), stopped = false, booted = false;
+  const startedAt = Date.now();
+  const me = {
+    sandbox: true,
+    send: async (line) => {
+      const name = path.join(io, "in", `${String(++inSeq).padStart(12, "0")}.cmd`);
+      await writeFile(name + ".tmp", line, "utf8");
+      await rename(name + ".tmp", name);
+    },
+    stop: () => { stopped = true; me.send("exit").catch(() => {}); },
+  };
+  host = me;
+  const poll = async () => {
+    if (stopped || host !== me) return;
+    try {
+      const files = (await readdir(path.join(io, "out"))).filter((f) => f.endsWith(".txt")).sort();
+      for (const f of files) {
+        if (outSeen.has(f)) continue;
+        outSeen.add(f);
+        const full = path.join(io, "out", f);
+        onLine((await readFile(full, "utf8")).trim(), (d) => { booted = true; resolve(d); });
+        await rm(full, { force: true });
+      }
+      const hb = await stat(path.join(io, "heartbeat")).catch(() => null);
+      if (hb) beatOk = hb.mtimeMs;
+    } catch { /* folder busy */ }
+    if (!booted && Date.now() - startedAt > 240_000) return reject(hostGone("沙箱啟動逾時（4 分鐘）。"));
+    if (booted && Date.now() - beatOk > 8000) return reject(hostGone("沙箱已關閉。"));
+    setTimeout(poll, 25);
+  };
+  poll();
+}
+
+function start(sandbox = false) {
+  if (ready && host && host.sandbox !== sandbox) {
+    host.stop();
+    if (!host.sandbox) { /* local child exits on kill */ }
+    hostGone("切換模式");
+  }
+  if (ready) return ready;
+  if (process.platform !== "win32") return Promise.reject(new Error("即時模式目前只支援 Windows"));
+  ready = new Promise((resolve, reject) => {
+    if (sandbox) startSandbox(resolve, reject).catch((err) => { ready = null; host = null; reject(err); });
+    else startLocal(resolve, reject);
+  });
+  ready.catch(() => {});
   return ready;
 }
 
 function onLine(line, resolveReady) {
   const a = line.split("\t");
   if (a[0] === "ready") {
-    display = { width: +a[1], height: +a[2], realWidth: +a[3], realHeight: +a[4] };
+    display = { width: +a[1], height: +a[2], realWidth: +a[3], realHeight: +a[4], sandbox: !!host?.sandbox };
     resolveReady(display);
     return;
   }
@@ -74,27 +175,29 @@ function onLine(line, resolveReady) {
 }
 
 async function call(...args) {
-  await start();
+  if (!ready) throw new Error("即時模式沒有在執行");
+  await ready;
   const id = String(++seq);
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
-    proc.stdin.write([id, ...args].join("\t") + "\n");
+    Promise.resolve(host.send([id, ...args].join("\t"))).catch(reject);
   });
 }
 
-export async function liveStart() {
-  const d = await start();
+export async function liveStart(sandbox = false) {
+  const d = await start(!!sandbox);
   await call("arm");
   armed = true;
   return d;
 }
 export async function liveStop() {
-  if (!proc) return;
+  if (!host) return;
   armed = false;
   await call("disarm");
 }
-export const liveStatus = () => ({ running: !!proc, armed, display });
-export async function liveLabel(text) { if (proc) await call("label", b64(String(text).slice(0, 80))); }
+export const liveStatus = () => ({ running: !!host && !!display, armed, display, sandbox: !!host?.sandbox });
+export async function liveForeground() { return host ? call("foreground") : ""; }
+export async function liveLabel(text) { if (host && display) await call("label", b64(String(text).slice(0, 80))); }
 
 // ---- computer toolset members ----
 const num = (v) => {
@@ -155,4 +258,4 @@ export async function runComputer(name, input = {}) {
   }
 }
 
-export function stopLiveHost() { try { proc?.kill(); } catch { /* gone */ } }
+export function stopLiveHost() { try { host?.stop(); } catch { /* gone */ } }

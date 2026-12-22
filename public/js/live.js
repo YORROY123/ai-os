@@ -6,7 +6,7 @@ import * as ai from "./ai.js";
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const PREFS_KEY = "aios.live";
-const prefs = { voiceOut: true, mic: true, intro: false, ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") };
+const prefs = { voiceOut: true, mic: true, intro: false, sandbox: false, ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") };
 const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
 
 const STOP_WORDS = /^(停|停止|停下|取消|不要|等一下|等等|暫停|算了|stop|cancel)[。！!.\s]*$/i;
@@ -18,6 +18,7 @@ let rec = null, recOn = false, hearing = false;
 let speakingUntil = 0;
 let pendingHeadsUp = null;   // { resolve }
 let reply = "";
+let checked = "";            // result of the independent check, if it ran
 let starting = null;         // Promise while the control host is starting
 
 // ---------- The bar ----------
@@ -31,6 +32,8 @@ const voiceBtn = h("button", { class: "lv-btn", title: "Nova 講話", onclick: (
 const input = h("input", { class: "lv-input", placeholder: "說話，或在這裡打字…", autocomplete: "off" });
 const stopBtn = h("button", { class: "lv-btn lv-stop", title: "停止 Nova 目前的動作", onclick: () => stopNow("你按了停止") }, "■");
 const closeBtn = h("button", { class: "lv-btn", title: "結束即時模式", onclick: () => stopLive() }, "✕");
+const sandboxBtn = h("button", { class: "lv-btn lv-mode", title: "切換：在你的電腦上操作 / 在 Windows 沙箱裡操作", onclick: () => switchMode() }, "🖥");
+let sandboxReady = null; // from /api/info
 const hu = h("div", { class: "lv-headsup", hidden: true });
 
 input.addEventListener("keydown", (e) => {
@@ -42,12 +45,15 @@ input.addEventListener("keydown", (e) => {
 });
 
 const bar = h("div", { class: "lv-bar" },
-  h("div", { class: "lv-top" }, orb, h("div", { class: "lv-head" }, title, status), voiceBtn, micBtn, closeBtn),
+  h("div", { class: "lv-top" }, orb, h("div", { class: "lv-head" }, title, status), sandboxBtn, voiceBtn, micBtn, closeBtn),
   hu,
   h("div", { class: "lv-mid" }, sub, steps),
   h("div", { class: "lv-row" }, input, stopBtn));
 
 function paintToggles() {
+  sandboxBtn.textContent = prefs.sandbox ? "🧪" : "🖥";
+  sandboxBtn.classList.toggle("on", prefs.sandbox);
+  title.textContent = prefs.sandbox ? "Nova · 沙盒模式" : "Nova";
   micBtn.classList.toggle("off", !prefs.mic || !SR);
   micBtn.textContent = prefs.mic && SR ? "🎤" : "🎙";
   voiceBtn.classList.toggle("off", !prefs.voiceOut);
@@ -171,9 +177,11 @@ async function run(text) {
   if (!active) return;
   speechSynthesis.cancel();
   reply = "";
+  checked = "";
   steps.replaceChildren();
   state("thinking", "思考中…", `「${text}」`);
-  const armed = await api("/api/live/start", { method: "POST", body: "{}" }).then((r) => r.json()).catch((e) => ({ ok: false, error: e.message }));
+  if (prefs.sandbox) state("thinking", "連線到沙箱…", "第一次啟動沙箱大約要 30–60 秒");
+  const armed = await api("/api/live/start", { method: "POST", body: JSON.stringify({ sandbox: prefs.sandbox }) }).then((r) => r.json()).catch((e) => ({ ok: false, error: e.message }));
   if (!armed.ok) { state("idle", "無法控制電腦", armed.error); return; }
   await ai.ask(text, {
     onThinking: () => state("thinking", "思考中…"),
@@ -183,12 +191,22 @@ async function run(text) {
       state(n === "screenshot" || n === "zoom" ? "looking" : "acting", label.replace(/^\S+\s/, ""));
     },
     onToolResult: (n, r) => { if (n !== "screenshot" && n !== "cursor_position") addStep(`${r.is_error ? "✗" : "✓"} ${(ai.TOOL_LABELS[n] || n).replace(/^\S+\s/, "")}`); },
+    onVerify: (v, why) => {
+      if (v === "checking") state("looking", "🔎 自我檢查中…", "另一個 AI 正在看螢幕，確認真的完成了");
+      else if (v === "pass") { checked = "pass"; addStep("🔎 已確認完成"); }
+      else if (v === "fail") { addStep("🔎 還沒完成，繼續修正"); state("acting", "檢查發現還沒完成，繼續修正…", why); reply = ""; }
+      else addStep("🔎 無法確認");
+    },
+    onCompact: (phase) => {
+      if (phase === "start") state("thinking", "整理筆記中…", "步驟很多，先把進度整理成摘要，讓 Nova 保持快速");
+      else if (phase === "done") addStep("🗒 已整理進度");
+    },
     onInterrupted: (why) => state("paused", "✋ 已停下", `${why}。說話或輸入新指令，Nova 會接著做。`),
     onError: (m) => state("idle", "出了點問題", m),
     onDone: () => {
       api("/api/live/stop", { method: "POST", body: "{}" }).catch(() => {});
       if (orb.classList.contains("paused")) return;
-      if (status.textContent !== "出了點問題") state("idle", "完成 ✓", reply ? reply.slice(0, 200) : "");
+      if (status.textContent !== "出了點問題") state("idle", checked === "pass" ? "完成 ✓ 已檢查" : "完成 ✓", reply ? reply.slice(0, 200) : "");
       speak(reply);
     },
   });
@@ -282,6 +300,7 @@ export async function startLive() {
         "⏳ 傳送、購買、刪除前，Nova 會先倒數幾秒，說「停」就取消。",
         "🔑 Nova 不會幫你輸入密碼或付款資料，遇到會請你自己來。",
         "🎤 語音辨識由瀏覽器提供（Chrome / Edge 會把聲音送到其語音服務）。",
+        "🧪 想先放心試？按小視窗上的 🖥 切換成沙盒模式，Nova 會在用完就消失的 Windows 沙箱裡操作。",
       ],
       okText: "開始即時模式",
     });
@@ -295,12 +314,16 @@ export async function startLive() {
   let finish;
   starting = new Promise((r) => (finish = r));
   try {
-    const res = await api("/api/live/start", { method: "POST", body: "{}" }).then((r) => r.json()).catch((e) => ({ ok: false, error: e.message }));
+    if (prefs.sandbox && sandboxReady === false) prefs.sandbox = false; // not installed: fall back quietly
+    paintToggles();
+    if (prefs.sandbox) state("thinking", "正在啟動 Windows 沙箱…", "一台乾淨、用完就消失的 Windows，第一次約 30–60 秒");
+    const res = await api("/api/live/start", { method: "POST", body: JSON.stringify({ sandbox: prefs.sandbox }) }).then((r) => r.json()).catch((e) => ({ ok: false, error: e.message }));
     if (!res.ok) {
       notify("無法開始即時模式", res.error || "");
       return stopLive();
     }
     await api("/api/live/stop", { method: "POST", body: "{}" }).catch(() => {}); // glow only while Nova works
+    ai.setSandbox(prefs.sandbox);
     ai.setLive(true);
   } finally {
     starting = null;
@@ -328,3 +351,35 @@ export async function stopLive() {
 }
 
 export const toggleLive = () => (active ? stopLive() : startLive());
+
+api("/api/info").then((r) => r.json()).then((i) => { sandboxReady = !!i.sandbox; }).catch(() => {});
+
+// 🖥 your own PC  ⇄  🧪 Windows Sandbox (clean, disposable, can't touch your files)
+async function switchMode() {
+  if (ai.isBusy() || starting) return;
+  const next = !prefs.sandbox;
+  if (next && sandboxReady === false) {
+    state("idle", "這台電腦還沒開啟 Windows 沙箱",
+      "開啟方式：用系統管理員身分開 PowerShell，執行 Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All，重新開機後再按 🧪（需要 Windows 專業版或企業版）。");
+    return;
+  }
+  prefs.sandbox = next; savePrefs(); paintToggles();
+  state("thinking", next ? "正在啟動 Windows 沙箱…" : "切換回你的電腦…", next ? "一台乾淨、用完就消失的 Windows，第一次約 30–60 秒" : "");
+  let finish;
+  starting = new Promise((r) => (finish = r));
+  try {
+    const res = await api("/api/live/start", { method: "POST", body: JSON.stringify({ sandbox: next }) }).then((r) => r.json()).catch((e) => ({ ok: false, error: e.message }));
+    await api("/api/live/stop", { method: "POST", body: "{}" }).catch(() => {});
+    if (!res.ok) {
+      prefs.sandbox = !next; savePrefs(); paintToggles();
+      state("idle", "切換失敗", res.error || "");
+      return;
+    }
+    ai.setSandbox(next);
+    state("idle", next ? "🧪 沙盒模式：Nova 在沙箱裡操作" : "🖥 回到你的電腦",
+      next ? "沙箱裡的東西不會影響你的電腦，關掉沙箱視窗就全部消失。" : "Nova 會操作你的主螢幕。");
+  } finally {
+    starting = null;
+    finish();
+  }
+}

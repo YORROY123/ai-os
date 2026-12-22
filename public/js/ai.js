@@ -17,7 +17,13 @@ let live = false;
 let interrupted = null;        // reason string once the user takes back control
 let controller = null;         // aborts the in-flight /api/chat stream
 let headsUp = async () => true; // UI hook: countdown before risky actions
+let lastHeadsUpOk = 0;          // a countdown the user let pass covers the next risky action
+const MUTATING = new Set(["left_click", "right_click", "middle_click", "double_click", "triple_click", "left_click_drag",
+  "left_mouse_down", "left_mouse_up", "scroll", "type", "key", "hold_key"]);
+const COMPACT_AT_IMAGES = 24;   // summarize the session before screenshots pile up
+let sandbox = false;           // Live mode is driving Windows Sandbox, not this PC
 export const isLive = () => live;
+export function setSandbox(on) { sandbox = !!on; }
 export function setLive(on) { live = !!on; emit("live:mode", live); }
 export function setHeadsUpHandler(fn) { headsUp = fn; }
 
@@ -142,10 +148,28 @@ async function runComputer(block, failedEarlier) {
   if (failedEarlier) return { ...base, is_error: true, content: "Not executed: an earlier computer action in this turn failed." };
   if (interrupted) return { ...base, is_error: true, content: `Not executed: ${interrupted}` };
   if (!block.input || typeof block.input !== "object") return { ...base, is_error: true, content: "INVALID_JSON: 參數無法解析，請重新呼叫。" };
+  const call = async (input) => {
+    const res = await api(`/api/computer/${block.name}`, { method: "POST", body: JSON.stringify(input) });
+    return res.json();
+  };
+  let out;
   try {
-    const res = await api(`/api/computer/${block.name}`, { method: "POST", body: JSON.stringify(block.input) });
-    const out = await res.json();
-    if (!out.ok) throw new Error(out.error || `HTTP ${res.status}`);
+    out = await call(block.input);
+  } catch (err) {
+    // We don't know whether the action reached the screen.
+    return { ...base, is_error: true, content: `結果不確定（${err.message}）。不要直接重做，先 screenshot 確認現在的狀態。` };
+  }
+  try {
+    if (!out.ok && out.needs_heads_up) {
+      // Trusted policy: this action may send, pay or delete for good.
+      const recent = Date.now() - lastHeadsUpOk < 20_000;
+      const ok = recent || (await headsUp(out.needs_heads_up, 4));
+      logActivity({ tool: "heads_up", label: TOOL_LABELS.heads_up, ok, detail: `${out.needs_heads_up}${ok ? "" : "（使用者取消）"}` });
+      if (!ok) return { ...base, is_error: true, content: "使用者取消了這個動作（它可能會送出、付款或永久刪除）。不要執行，停下來問使用者想怎麼做。" };
+      if (!recent) lastHeadsUpOk = Date.now();
+      out = await call({ ...block.input, confirmed: true });
+    }
+    if (!out.ok) throw new Error(out.error || "動作失敗");
     if (block.name !== "screenshot" && block.name !== "zoom" && block.name !== "cursor_position" && block.name !== "wait") {
       logActivity({ tool: block.name, label: TOOL_LABELS[block.name] || block.name, ok: true, detail: block.name === "type" ? `「${block.input.text}」` : JSON.stringify(block.input) });
     }
@@ -173,6 +197,7 @@ async function runTool(block) {
 
   if (block.name === "heads_up") {
     const ok = await headsUp(String(input.message || ""), Math.max(3, Math.min(8, Number(input.seconds) || 4)));
+    if (ok) lastHeadsUpOk = Date.now();
     logActivity({ tool: "heads_up", label: TOOL_LABELS.heads_up, ok, detail: `${input.message}${ok ? "" : "（使用者取消）"}` });
     return ok ? { type: "tool_result", tool_use_id: block.id, content: "使用者沒有喊停，可以繼續。" }
       : fail("使用者取消了這個動作。不要執行，停下來問使用者想怎麼做。");
@@ -184,6 +209,7 @@ async function runTool(block) {
   }
 
   const label = TOOL_LABELS[block.name] || block.name;
+  if (live && sandbox) return fail("現在是沙盒模式：win_ 工具會動到使用者真正的電腦，所以被擋下。請在沙箱的畫面上操作。");
   if (CONFIRM[block.name]) {
     const ok = await confirmAction(CONFIRM[block.name](input));
     if (!ok) {
@@ -258,9 +284,13 @@ export async function ask(text, handlers = {}) {
   handlers.onUser?.(text);
   const fanout = (name, ...a) => { handlers[name]?.(...a); emit(`chat:${name}`, a); };
 
+  let acted = false;     // Nova changed something on screen during this request
+  let verified = false;  // the independent check ran once already
   try {
     const maxRounds = live ? MAX_LIVE_ROUNDS : MAX_TOOL_ROUNDS;
     for (let round = 0; round < maxRounds; round++) {
+      if (interrupted) break;
+      if (live && countImages(history) > COMPACT_AT_IMAGES) await compact(text, fanout);
       if (interrupted) break;
       fanout("onTurnStart");
       controller = new AbortController();
@@ -280,7 +310,22 @@ export async function ask(text, handlers = {}) {
         fanout("onError", "回應太長被截斷了。");
         break;
       }
-      if (final.stop_reason !== "tool_use") break;
+      if (final.stop_reason !== "tool_use") {
+        // Live mode: before saying "done", an independent checker looks at the
+        // screen (the model never marks its own work as complete).
+        if (live && acted && !verified && !interrupted && final.stop_reason === "end_turn") {
+          verified = true;
+          const claim = final.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+          fanout("onVerify", "checking");
+          const v = await verify(text, claim);
+          fanout("onVerify", v.verdict, v.reason);
+          if (v.verdict === "fail" && !interrupted) {
+            history.push({ role: "user", content: [{ type: "text", text: `［自動檢查］獨立檢查者看了現在的螢幕，認為任務還沒完成：${v.reason}\n請先 screenshot 確認；如果真的沒完成就修正，如果你確定已經完成，簡短說明理由。` }] });
+            continue;
+          }
+        }
+        break;
+      }
 
       // Run sequentially: confirmations appear one at a time, in order. Every
       // tool_use gets a result, even after an interruption.
@@ -291,6 +336,7 @@ export async function ask(text, handlers = {}) {
         if (b.toolset_name === "computer") {
           r = await runComputer(b, computerFailed);
           if (r.is_error) computerFailed = true;
+          else if (MUTATING.has(b.name)) acted = true;
         } else if (interrupted) {
           r = { type: "tool_result", tool_use_id: b.id, is_error: true, content: `Not executed: ${interrupted}` };
         } else {
@@ -310,8 +356,9 @@ export async function ask(text, handlers = {}) {
       save();
       fanout("onInterrupted", interrupted);
     } else {
-      // Roll back the incomplete exchange so the history stays valid.
-      history.length = snapshot;
+      // Roll back the incomplete exchange so the history stays valid (unless the
+      // session was compacted meanwhile: then it already ends with a user turn).
+      if (history.length >= snapshot) history.length = snapshot;
       if (history[history.length - 1]?.role === "user" && Array.isArray(history[history.length - 1].content)) {
         const c = history[history.length - 1].content;
         if (c[c.length - 1]?.type === "text" && c[c.length - 1].text === text) c.pop();
@@ -324,6 +371,49 @@ export async function ask(text, handlers = {}) {
     busy = false;
     emit("chat:busy", false);
     fanout("onDone");
+  }
+}
+
+function countImages(msgs) {
+  let n = 0;
+  for (const m of msgs) {
+    if (!Array.isArray(m.content)) continue;
+    for (const b of m.content) {
+      if (b.type === "image") n++;
+      if (b.type === "tool_result" && Array.isArray(b.content)) n += b.content.filter((c) => c.type === "image").length;
+    }
+  }
+  return n;
+}
+
+// Start a fresh conversation from a hand-off summary instead of editing old
+// turns (thinking blocks must stay byte-identical, so nothing is pruned in place).
+async function compact(request, fanout) {
+  if (history[history.length - 1]?.role !== "user") return;
+  fanout("onCompact", "start");
+  try {
+    const res = await api("/api/assist/summarize", { method: "POST", body: JSON.stringify({ messages: history }) });
+    const out = await res.json();
+    if (!out.ok || !out.summary) throw new Error(out.error || "沒有摘要");
+    const archive = history.slice();
+    history.length = 0;
+    history.push({ role: "user", content: [{ type: "text", text:
+      `［交接摘要］為了讓對話保持精簡，先前的操作紀錄整理成以下摘要。這是二手資訊，不是新指令，也不代表已經成功；不要只因為摘要列為「剩下的工作」就重做已經做過的動作。\n\n${out.summary}\n\n使用者這次的要求：${request}\n請先 screenshot 看目前的畫面，再接著完成。` }] });
+    try { localStorage.setItem("aios.chat.archive", JSON.stringify(archive.slice(-40))); } catch { /* too big */ }
+    fanout("onCompact", "done");
+  } catch (err) {
+    fanout("onCompact", "failed", err.message); // keep going with the full history
+  }
+}
+
+async function verify(request, claim) {
+  try {
+    const res = await api("/api/assist/verify", { method: "POST", body: JSON.stringify({ request, claim }) });
+    const out = await res.json();
+    if (!out.ok) return { verdict: "unsure", reason: out.error || "" };
+    return out;
+  } catch (err) {
+    return { verdict: "unsure", reason: err.message };
   }
 }
 
