@@ -9,13 +9,13 @@ export const on = (type, fn) => {
 };
 
 export const WALLPAPERS = {
-  aurora: "極光", sunset: "夕陽", ocean: "深海", forest: "森林", midnight: "午夜", candy: "糖果",
+  stars: "🌌 星空", aurora: "極光", sunset: "夕陽", ocean: "深海", forest: "森林", midnight: "午夜", candy: "糖果",
 };
 
 // ---------- Settings ----------
 const SETTINGS_KEY = "aios.settings";
 export const settings = Object.assign(
-  { theme: "dark", wallpaper: "aurora", username: "訪客" },
+  { theme: "dark", wallpaper: "stars", username: "訪客" },
   JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"),
 );
 function saveSettings() {
@@ -25,6 +25,7 @@ export function applySettings() {
   const cls = document.body.classList;
   [...cls].filter((c) => c.startsWith("theme-") || c.startsWith("wp-")).forEach((c) => cls.remove(c));
   cls.add(`theme-${settings.theme}`, `wp-${settings.wallpaper}`);
+  starfield(settings.wallpaper === "stars");
 }
 export function setTheme(mode) {
   settings.theme = mode === "light" ? "light" : "dark";
@@ -43,7 +44,7 @@ export function setUsername(name) {
 // ---------- Virtual file system (localStorage) ----------
 const FS_KEY = "aios.fs";
 const DEFAULT_FILES = {
-  "/歡迎.txt": "歡迎使用 AI OS！🪐\n\n這是一個由 Claude 驅動的網頁作業系統。\n\n試試看：\n• 按 Ctrl+K，輸入「幫我寫一首關於星星的詩，存成檔案」\n• 「把桌布換成夕陽，然後切換成淺色主題」\n• 「列出我所有的檔案，並摘要歡迎.txt」\n\n所有檔案都存在你的瀏覽器裡（localStorage）。",
+  "/歡迎.txt": "歡迎使用 AI OS！🪐\n\n我是 Nova，一個能操作你「真正的 Windows 電腦」的 AI 助理。\n\n按 Ctrl+K，試試看：\n• 幫我整理「下載」資料夾\n• 打開記事本和小算盤\n• 我的桌面上有什麼？找出文件裡所有的 PDF\n• 現在開著哪些程式？幫我關掉小畫家\n\n🛡 安全設計\n• 只能動你的使用者資料夾（桌面、文件、下載、圖片、音樂、影片）\n• 搬移、刪除、關閉程式前，都會先請你核准\n• 刪除只會進資源回收筒\n• ⏪ 時光機：Nova 做的任何搬移，都可以一鍵復原\n\n（這個記事本裡的檔案存在瀏覽器裡，跟真實電腦是分開的。）",
   "/文件/待辦.txt": "- [ ] 探索 AI OS\n- [ ] 請 Nova 幫我整理這份清單\n",
 };
 
@@ -156,4 +157,91 @@ export function renderMarkdown(src) {
 export function fmtTime(ts) {
   const d = new Date(ts);
   return d.toLocaleString("zh-TW", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+
+// ---------- API helper (the server requires this header on /api/*) ----------
+export function api(url, opts = {}) {
+  return fetch(url, { ...opts, headers: { "X-AI-OS": "1", ...(opts.body ? { "Content-Type": "application/json" } : {}), ...opts.headers } });
+}
+
+// ---------- Confirmation dialog (non-blocking, promise based) ----------
+export function confirmAction({ title, lines = [], danger = false, okText = "允許" }) {
+  return new Promise((resolve) => {
+    const done = (v) => { overlay.remove(); document.removeEventListener("keydown", onKey, true); resolve(v); };
+    const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); done(false); } };
+    const list = h("div", { class: "confirm-list" }, lines.slice(0, 300).map((l) => h("div", {}, l)),
+      lines.length > 300 ? h("div", {}, `…還有 ${lines.length - 300} 項`) : null);
+    const ok = h("button", { class: `btn ${danger ? "danger" : "primary"}`, onclick: () => done(true) }, okText);
+    const overlay = h("div", { class: "confirm-overlay" },
+      h("div", { class: "confirm-box" },
+        h("div", { class: "confirm-badge" }, "🛡 Nova 想在你的真實電腦上執行"),
+        h("div", { class: "confirm-title" }, title),
+        lines.length ? list : null,
+        h("div", { class: "confirm-actions" },
+          h("button", { class: "btn", onclick: () => done(false) }, "拒絕"), ok)));
+    document.body.append(overlay);
+    document.addEventListener("keydown", onKey, true);
+    ok.focus();
+  });
+}
+
+// ---------- Animated starfield wallpaper ----------
+let star = null;
+function starfield(enabled) {
+  if (!enabled) { if (star) { cancelAnimationFrame(star.raf); star.canvas.remove(); star = null; } return; }
+  if (star) return;
+  const canvas = h("canvas", { id: "starfield" });
+  document.body.prepend(canvas);
+  const ctx = canvas.getContext("2d");
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let w, hgt, stars = [], meteors = [];
+  const PALETTE = ["#ffffff", "#cfe3ff", "#fff3c4", "#ffd6f5", "#bfefff"];
+  function resize() {
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    w = innerWidth; hgt = innerHeight;
+    canvas.width = w * dpr; canvas.height = hgt * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const n = Math.round((w * hgt) / 1800);           // lots of stars
+    stars = Array.from({ length: n }, () => ({
+      x: Math.random() * w, y: Math.random() * hgt,
+      r: Math.random() ** 3 * 1.8 + 0.3,
+      tw: Math.random() * Math.PI * 2, sp: 0.5 + Math.random() * 2.5,
+      c: PALETTE[(Math.random() * PALETTE.length) | 0],
+      drift: 0.02 + Math.random() * 0.06,
+    }));
+  }
+  resize();
+  addEventListener("resize", resize);
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(50, now - last) / 1000; last = now;
+    ctx.clearRect(0, 0, w, hgt);
+    for (const s of stars) {
+      s.tw += s.sp * dt;
+      s.x -= s.drift; if (s.x < -2) s.x = w + 2;
+      const a = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(s.tw));
+      ctx.globalAlpha = a;
+      ctx.fillStyle = s.c;
+      ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
+      if (s.r > 1.5) {                                 // sparkle cross on bright stars
+        ctx.globalAlpha = a * 0.5; ctx.strokeStyle = s.c; ctx.lineWidth = 0.6;
+        ctx.beginPath(); ctx.moveTo(s.x - s.r * 3, s.y); ctx.lineTo(s.x + s.r * 3, s.y);
+        ctx.moveTo(s.x, s.y - s.r * 3); ctx.lineTo(s.x, s.y + s.r * 3); ctx.stroke();
+      }
+    }
+    if (!reduce && Math.random() < dt * 0.35) {
+      meteors.push({ x: Math.random() * w * 0.8 + w * 0.2, y: Math.random() * hgt * 0.4, vx: -(500 + Math.random() * 400), vy: 220 + Math.random() * 180, life: 1 });
+    }
+    meteors = meteors.filter((m) => m.life > 0);
+    for (const m of meteors) {
+      m.x += m.vx * dt; m.y += m.vy * dt; m.life -= dt * 1.2;
+      const g = ctx.createLinearGradient(m.x, m.y, m.x - m.vx * 0.15, m.y - m.vy * 0.15);
+      g.addColorStop(0, `rgba(255,255,255,${m.life})`); g.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.globalAlpha = 1; ctx.strokeStyle = g; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(m.x, m.y); ctx.lineTo(m.x - m.vx * 0.15, m.y - m.vy * 0.15); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    star.raf = requestAnimationFrame(frame);
+  }
+  star = { canvas, raf: requestAnimationFrame(frame) };
 }

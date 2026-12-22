@@ -1,5 +1,5 @@
 // Boot: desktop icons, taskbar, start menu, command palette, clock.
-import { h, on, applySettings, settings, setTheme, renderMarkdown } from "./system.js";
+import { h, on, api, applySettings, settings, setTheme, renderMarkdown } from "./system.js";
 import { apps, openApp, taskList, toggleFromTaskbar, activeId } from "./wm.js";
 import * as ai from "./ai.js";
 import "./apps.js";
@@ -27,7 +27,7 @@ document.addEventListener("pointerdown", (e) => {
 document.getElementById("btn-restart").onclick = () => location.reload();
 const renderUser = () => { startMenu.querySelector(".start-user-name").textContent = settings.username; };
 on("settings", renderUser); renderUser();
-fetch("/api/info").then((r) => r.json()).then((i) => {
+api("/api/info").then((r) => r.json()).then((i) => {
   document.getElementById("start-model").textContent = `AI OS · ${i.model}`;
 }).catch(() => {});
 

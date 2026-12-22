@@ -1,11 +1,11 @@
 // AI core: keeps the conversation, streams turns from /api/chat and runs the
 // OS tools Claude asks for, then sends the results back (client-side loop).
-import { fs, setTheme, setWallpaper, notify, emit, WALLPAPERS } from "./system.js";
+import { fs, setTheme, setWallpaper, notify, emit, WALLPAPERS, api, confirmAction } from "./system.js";
 import { openApp, closeApp } from "./wm.js";
 
 const HISTORY_KEY = "aios.chat";
-const MAX_TOOL_ROUNDS = 12;
-const APPS = ["assistant", "notes", "files", "terminal", "settings", "calculator"];
+const MAX_TOOL_ROUNDS = 25;
+const APPS = ["assistant", "notes", "files", "terminal", "settings", "calculator", "mycomputer", "timemachine"];
 
 // history: Anthropic `messages` array, kept verbatim (incl. thinking blocks)
 export let history = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
@@ -61,31 +61,97 @@ const REQUIRED = {
 export const TOOL_LABELS = {
   open_app: "開啟程式", close_app: "關閉程式", list_files: "列出檔案", read_file: "讀取檔案",
   write_file: "寫入檔案", delete_file: "刪除檔案", set_wallpaper: "更換桌布", set_theme: "切換主題", notify: "發送通知",
+  win_system_info: "🖥 系統資訊", win_list_dir: "🖥 查看資料夾", win_folder_summary: "🖥 分析資料夾",
+  win_search_files: "🖥 搜尋檔案", win_create_folder: "🖥 建立資料夾", win_move: "🖥 搬移檔案",
+  win_recycle: "🖥 丟資源回收筒", win_undo: "⏪ 時光機復原", win_open: "🖥 開啟", win_list_apps: "🖥 查詢程式",
+  win_launch_app: "🚀 啟動程式", win_list_windows: "🖥 查看視窗", win_close_app: "🖥 關閉程式",
 };
 
-function runTool(block) {
-  const impl = TOOL_IMPL[block.name];
+// Real-computer tools: required fields + which ones need the user's OK first.
+const WIN_REQUIRED = {
+  win_system_info: [], win_list_dir: ["path"], win_folder_summary: ["path"], win_search_files: ["root", "query"],
+  win_create_folder: ["path"], win_move: [], win_recycle: ["path"], win_undo: [], win_open: ["target"],
+  win_list_apps: ["query"], win_launch_app: ["name"], win_list_windows: [], win_close_app: ["process_name"],
+};
+const CONFIRM = {
+  win_move: (i) => {
+    const base = commonDir(i.moves.flatMap((m) => [m.from, m.to]));
+    const rel = (p) => (base && p.toLowerCase().startsWith(base.toLowerCase()) ? p.slice(base.length).replace(/^[\\/]/, "") : p);
+    return {
+      title: `搬移 / 重新命名 ${i.moves.length} 個項目`,
+      lines: [...(base ? [`📂 ${base}`, ""] : []), ...i.moves.map((m) => `${rel(m.from)}  →  ${rel(m.to)}`)],
+      okText: "核准計畫",
+    };
+  },
+  win_recycle: (i) => ({ title: "移到資源回收筒", lines: [i.path], danger: true, okText: "移到回收筒" }),
+  win_close_app: (i) => ({ title: `關閉 ${i.process_name} 的視窗`, lines: ["程式會照常詢問是否儲存未儲存的內容"], okText: "關閉" }),
+};
+
+function commonDir(paths) {
+  const split = paths.map((p) => p.split(/[\\/]/));
+  const first = split[0] || [];
+  let n = 0;
+  while (n < first.length - 1 && split.every((parts) => parts.length > n + 1 && parts[n].toLowerCase() === first[n].toLowerCase())) n++;
+  return n > 1 ? first.slice(0, n).join("\\") : "";
+}
+
+// Activity log of everything done to the real computer.
+const LOG_KEY = "aios.activity";
+export const activity = JSON.parse(localStorage.getItem(LOG_KEY) || "[]");
+function logActivity(entry) {
+  activity.push({ at: Date.now(), ...entry });
+  while (activity.length > 300) activity.shift();
+  try { localStorage.setItem(LOG_KEY, JSON.stringify(activity)); } catch { /* full */ }
+  emit("activity");
+}
+
+export async function runWinTool(name, input) {
+  const res = await api(`/api/win/${name}`, { method: "POST", body: JSON.stringify(input) });
+  const out = await res.json();
+  if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+  return out;
+}
+
+async function runTool(block) {
   const input = block.input;
   const fail = (msg) => ({ type: "tool_result", tool_use_id: block.id, is_error: true, content: msg });
-  if (!impl) return fail(`未知的工具：${block.name}`);
   if (!input || typeof input !== "object") return fail("INVALID_JSON: 工具參數無法解析，請重新呼叫。");
-  const missing = (REQUIRED[block.name] || []).filter((k) => !str(input[k]));
+  const isWin = block.name.startsWith("win_");
+  const required = isWin ? WIN_REQUIRED[block.name] : REQUIRED[block.name];
+  if (!required) return fail(`未知的工具：${block.name}`);
+  const missing = required.filter((k) => !str(input[k]));
+  if (block.name === "win_move" && !(Array.isArray(input.moves) && input.moves.length && input.moves.every((m) => m && str(m.from) && str(m.to)))) {
+    missing.push("moves");
+  }
   if (missing.length) return fail(`INVALID_JSON: 缺少或錯誤的參數：${missing.join(", ")}，請重新呼叫。`);
+
+  if (!isWin) {
+    try { return { type: "tool_result", tool_use_id: block.id, content: String(TOOL_IMPL[block.name](input)) }; }
+    catch (err) { return fail(err.message); }
+  }
+
+  const label = TOOL_LABELS[block.name] || block.name;
+  if (CONFIRM[block.name]) {
+    const ok = await confirmAction(CONFIRM[block.name](input));
+    if (!ok) {
+      logActivity({ tool: block.name, label, ok: false, detail: "使用者拒絕" });
+      return fail("使用者拒絕了這個動作。請不要重試或換方式執行，先問使用者想怎麼做。");
+    }
+  }
   try {
-    return { type: "tool_result", tool_use_id: block.id, content: String(impl(input)) };
+    const out = await runWinTool(block.name, input);
+    logActivity({ tool: block.name, label, ok: out.ok, detail: (out.result || out.error || "").slice(0, 2000) });
+    if (["win_move", "win_create_folder", "win_recycle", "win_undo"].includes(block.name)) emit("realfs");
+    return out.ok ? { type: "tool_result", tool_use_id: block.id, content: out.result } : fail(out.error || out.result);
   } catch (err) {
+    logActivity({ tool: block.name, label, ok: false, detail: err.message });
     return fail(err.message);
   }
 }
 
 // ---- Streaming one turn ----
 async function streamTurn(messages, handlers, signal) {
-  const res = await fetch("/api/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ messages }),
-    signal,
-  });
+  const res = await api("/api/chat", { method: "POST", body: JSON.stringify({ messages }), signal });
   if (!res.ok || !res.body) {
     const t = await res.text().catch(() => "");
     throw new Error(`伺服器回應 ${res.status}：${t}`);
@@ -155,11 +221,13 @@ export async function ask(text, handlers = {}) {
       }
       if (final.stop_reason !== "tool_use") break;
 
-      const results = final.content.filter((b) => b.type === "tool_use").map((b) => {
-        const r = runTool(b);
+      // Run sequentially: confirmations appear one at a time, in order.
+      const results = [];
+      for (const b of final.content.filter((x) => x.type === "tool_use")) {
+        const r = await runTool(b);
         fanout("onToolResult", b.name, r);
-        return r;
-      });
+        results.push(r);
+      }
       history.push({ role: "user", content: results });
     }
     save();

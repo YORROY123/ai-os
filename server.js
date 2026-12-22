@@ -8,31 +8,39 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
+import { initWinTools, runWinTool, journalEntries, undoById, allowedRoots, knownFolders } from "./win-tools.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(here, "public");
 const PORT = Number(process.env.PORT) || 3000;
+const HOST = "127.0.0.1"; // never expose: this server can control the computer
 const MODEL = process.env.AI_OS_MODEL || "claude-opus-5-5";
 const EFFORT = process.env.AI_OS_EFFORT || "medium";
 
 // Credentials come from ANTHROPIC_API_KEY or an `ant auth login` profile.
 const client = new Anthropic();
 
-const SYSTEM_PROMPT = `你是 AI OS 的系統核心助理「Nova」，運行在一個網頁桌面作業系統裡。
-使用者可以用自然語言請你操作這台電腦。你可以透過工具：
-- 開啟 / 關閉應用程式（assistant 助理、notes 記事本、files 檔案總管、terminal 終端機、settings 設定、calculator 計算機）
-- 在虛擬檔案系統中列出、讀取、建立、修改、刪除檔案（路徑一律以 / 開頭，例如 /文件/待辦.txt）
-- 更換桌布、切換深色 / 淺色主題
-- 發送系統通知
+const SYSTEM_PROMPT = `你是 AI OS 的系統核心助理「Nova」。AI OS 是一個網頁桌面，而且你能操作使用者「真正的 Windows 電腦」。
 
-原則：
-- 預設使用繁體中文回答，除非使用者用其他語言。
-- 回答簡潔、友善；操作完成後用一句話說明做了什麼。
-- 需要知道檔案內容或有哪些檔案時，先用工具查詢，不要猜。
-- 刪除檔案前，若使用者沒有明確要求刪除，先詢問確認。`;
+你有兩類工具：
+1. AI OS 內部（瀏覽器裡的虛擬世界）：開關 AI OS 的應用程式（assistant 助理、notes 記事本、files 虛擬檔案、terminal 終端機、settings 設定、calculator 計算機、mycomputer 我的電腦＝瀏覽真實資料夾、timemachine 時光機＝復原紀錄）、虛擬檔案（list_files / read_file / write_file / delete_file，路徑像 /文件/待辦.txt）、桌布、主題、通知。
+2. 真實電腦（名稱以 win_ 開頭）：查看與整理使用者真正的資料夾、開啟真的檔案與程式、查看與關閉視窗、查詢系統資訊、復原先前的變更。
+   使用者說「我的電腦、桌面、下載、文件、圖片、Windows、幫我開 XX 程式」時，指的是真實電腦。
 
-const APPS = ["assistant", "notes", "files", "terminal", "settings", "calculator"];
-const WALLPAPERS = ["aurora", "sunset", "ocean", "forest", "midnight", "candy"];
+真實電腦的原則：
+- 只能動使用者的資料夾（桌面、文件、下載、圖片、音樂、影片）。路徑可以寫「下載/報告.pdf」「桌面」或完整路徑。
+- 動手前先查看：整理資料夾前先用 win_folder_summary 或 win_list_dir 了解內容，不要猜檔名。
+- 整理資料夾時，把所有搬移一次放進同一個 win_move（moves 陣列），使用者會在畫面上看到完整的搬移計畫並一次核准。
+- 不覆蓋檔案；除非使用者明確要求，不要刪除。要刪除時用 win_recycle（進資源回收筒）。
+- 每個搬移、建立資料夾都記錄在「時光機」，使用者說「復原、還原、反悔」時用 win_undo。
+- 使用者若拒絕某個動作，尊重他，不要換個方式重做。
+- 不要執行使用者沒要求的動作。
+
+其他：
+- 預設使用繁體中文，回答簡潔友善；完成後用一兩句話說明做了什麼，整理類的任務可以附上簡短的前後對照。`;
+
+const APPS = ["assistant", "notes", "files", "terminal", "settings", "calculator", "mycomputer", "timemachine"];
+const WALLPAPERS = ["stars", "aurora", "sunset", "ocean", "forest", "midnight", "candy"];
 
 function tool(name, description, properties, required = Object.keys(properties)) {
   return {
@@ -74,6 +82,52 @@ const TOOLS = [
   tool("notify", "在右上角顯示一則系統通知。", {
     title: { type: "string" },
     body: { type: "string" },
+  }),
+
+  // ----- Real computer -----
+  tool("win_system_info", "查詢真實電腦的系統資訊、常用資料夾位置、可操作的範圍。", {}, []),
+  tool("win_list_dir", "列出真實電腦上某個資料夾的內容（名稱、大小、修改時間）。", {
+    path: { type: "string", description: "例如「下載」「桌面/專案」或完整路徑" },
+  }),
+  tool("win_folder_summary", "分析資料夾：依副檔名統計數量與大小、最大與最舊的檔案。整理資料夾前先用它。", {
+    path: { type: "string" },
+  }),
+  tool("win_search_files", "在資料夾（含子資料夾）中搜尋檔名。query 可以是關鍵字，或副檔名如「.pdf .docx」。", {
+    root: { type: "string" },
+    query: { type: "string" },
+  }),
+  tool("win_create_folder", "在真實電腦上建立資料夾。", {
+    path: { type: "string" },
+  }),
+  tool("win_move", "搬移或重新命名真實檔案/資料夾，可一次多筆。to 若是已存在的資料夾，檔案會放進去並保留原檔名。不會覆蓋同名檔案。使用者會先看到整份計畫再核准。", {
+    moves: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { from: { type: "string" }, to: { type: "string" } },
+        required: ["from", "to"],
+        additionalProperties: false,
+      },
+    },
+  }),
+  tool("win_recycle", "把真實檔案或資料夾移到資源回收筒（只有使用者明確要求刪除時才用）。", {
+    path: { type: "string" },
+  }),
+  tool("win_undo", "時光機：復原最近的搬移 / 建立資料夾動作。", {
+    steps: { type: "integer", description: "要復原幾個動作，通常是 1" },
+  }),
+  tool("win_open", "用預設程式開啟真實檔案、資料夾，或用瀏覽器開網址。", {
+    target: { type: "string" },
+  }),
+  tool("win_list_apps", "查詢電腦上已安裝的程式（開始功能表）。query 為空字串時列出全部。", {
+    query: { type: "string" },
+  }),
+  tool("win_launch_app", "啟動電腦上已安裝的程式，例如「記事本」「Chrome」「Spotify」「小算盤」。", {
+    name: { type: "string" },
+  }),
+  tool("win_list_windows", "列出目前電腦上開著的視窗與程式。", {}, []),
+  tool("win_close_app", "關閉某個程式的視窗（溫和關閉，會詢問是否儲存）。process_name 用 win_list_windows 查到的名稱。", {
+    process_name: { type: "string" },
   }),
 ];
 
@@ -127,6 +181,34 @@ function describeError(err) {
     return "找不到 Claude 憑證：請執行 `ant auth login`，或設定 ANTHROPIC_API_KEY。";
   }
   return `伺服器錯誤：${err?.message ?? err}`;
+}
+
+// Only our own page may call the API: the Host must be loopback (blocks DNS
+// rebinding), a custom header is required (cross-site pages cannot send it
+// without a CORS preflight, which this server never approves), and a
+// browser-sent Origin must be ours.
+function trusted(req) {
+  const okHost = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+  if (!okHost.has(req.headers.host)) return false;
+  if (req.headers["x-ai-os"] !== "1") return false;
+  const origin = req.headers.origin;
+  return !origin || okHost.has(origin.replace(/^https?:\/\//, ""));
+}
+
+function json(res, status, data) {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(data));
+}
+
+async function handleWinTool(req, res, name) {
+  let input;
+  try { input = await readJson(req); } catch (err) { return json(res, 400, { ok: false, error: err.message }); }
+  try {
+    const out = await runWinTool(name, input);
+    json(res, 200, { ok: !out.error, result: out.text, data: out.data ?? null });
+  } catch (err) {
+    json(res, 200, { ok: false, error: err.message });
+  }
 }
 
 async function handleChat(req, res) {
@@ -197,7 +279,17 @@ async function handleChat(req, res) {
 }
 
 const server = http.createServer(async (req, res) => {
+  if (req.url.startsWith("/api/") && !trusted(req)) return json(res, 403, { error: "forbidden" });
   if (req.method === "POST" && req.url === "/api/chat") return handleChat(req, res);
+  const m = /^\/api\/win\/(win_[a-z_]+)$/.exec(req.url);
+  if (req.method === "POST" && m) return handleWinTool(req, res, m[1]);
+  if (req.method === "GET" && req.url === "/api/win/journal") return json(res, 200, { entries: journalEntries() });
+  if (req.method === "GET" && req.url === "/api/win/places") return json(res, 200, { roots: allowedRoots(), knownFolders });
+  const u = /^\/api\/win\/undo\/([\w-]+)$/.exec(req.url);
+  if (req.method === "POST" && u) {
+    try { return json(res, 200, { ok: true, result: (await undoById(u[1])).text }); }
+    catch (err) { return json(res, 200, { ok: false, error: err.message }); }
+  }
   if (req.method === "GET" && req.url === "/api/info") {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ model: MODEL, effort: EFFORT }));
@@ -207,6 +299,8 @@ const server = http.createServer(async (req, res) => {
   res.writeHead(405).end("Method not allowed");
 });
 
-server.listen(PORT, () => {
-  console.log(`AI OS 已啟動：http://localhost:${PORT}  (model: ${MODEL})`);
+const { roots } = await initWinTools();
+server.listen(PORT, HOST, () => {
+  console.log(`🪐 AI OS 已啟動：http://localhost:${PORT}  (model: ${MODEL})`);
+  console.log(`   AI 可操作的資料夾：\n   ${roots.join("\n   ")}`);
 });

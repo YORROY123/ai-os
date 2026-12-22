@@ -1,5 +1,5 @@
 // Built-in applications.
-import { h, on, fs, notify, settings, setTheme, setWallpaper, setUsername, WALLPAPERS, renderMarkdown, fmtTime } from "./system.js";
+import { h, on, api, fs, notify, confirmAction, settings, setTheme, setWallpaper, setUsername, WALLPAPERS, renderMarkdown, fmtTime } from "./system.js";
 import { registerApp, openApp } from "./wm.js";
 import * as ai from "./ai.js";
 
@@ -16,7 +16,7 @@ registerApp({
     let current = null; // { el, text }
     const scroll = () => { log.scrollTop = log.scrollHeight; };
 
-    const SUGGESTIONS = ["你能做什麼？", "幫我寫一首短詩存到 /文件/詩.txt 並打開", "把桌布換成深海", "整理我的待辦清單"];
+    const SUGGESTIONS = ["幫我整理「下載」資料夾", "打開記事本和小算盤", "我的桌面上有什麼？", "現在開著哪些程式？", "找出文件裡所有的 PDF", "復原剛剛的整理"];
     function renderEmpty() {
       log.replaceChildren(h("div", { class: "chat-empty" },
         h("div", { class: "big" }, "🪐"),
@@ -317,7 +317,7 @@ registerApp({
         h("section", {}, h("h3", {}, "系統"),
           h("button", { class: "btn", onclick: () => { fs.reset(); notify("已重設", "檔案系統已還原為預設值"); } }, "重設檔案系統")),
       );
-      fetch("/api/info").then((r) => r.json()).then((i) => {
+      api("/api/info").then((r) => r.json()).then((i) => {
         const el = root.querySelector("#model-info");
         if (el) el.textContent = `模型：${i.model} · effort：${i.effort}`;
       }).catch(() => {});
@@ -376,3 +376,114 @@ function evaluate(src) {
   if (i !== s.length || !isFinite(v)) throw new Error("bad");
   return Math.round(v * 1e10) / 1e10;
 }
+
+// ============ 我的電腦（真實資料夾） ============
+const PLACE_LABELS = { Desktop: "🖥 桌面", Documents: "📄 文件", Downloads: "⬇ 下載", Pictures: "🖼 圖片", Music: "🎵 音樂", Videos: "🎬 影片" };
+registerApp({
+  id: "mycomputer", title: "我的電腦", icon: "💻", width: 760, height: 520,
+  mount(body, args, win) {
+    let dir = null;
+    const side = h("div", { class: "places-side" });
+    const crumb = h("div", { class: "crumb" }, "選擇一個資料夾");
+    const list = h("div", { class: "file-list" });
+    const btnUp = h("button", { class: "btn", title: "上一層", onclick: () => dir && go(dir.replace(/[\\/][^\\/]+$/, "")) }, "⬆");
+    const btnAi = h("button", { class: "btn primary", onclick: () => {
+      if (!dir) return;
+      openApp("assistant");
+      ai.ask(`幫我整理這個資料夾：${dir}。先分析內容，提出分類方式，然後一次搬好。`);
+    } }, "✨ 讓 Nova 整理");
+    body.append(h("div", { class: "places" }, side,
+      h("div", { class: "places-main" },
+        h("div", { class: "toolbar" }, btnUp, crumb,
+          h("button", { class: "btn", title: "用檔案總管開啟", onclick: () => dir && ai.runWinTool("win_open", { target: dir }) }, "↗"),
+          btnAi),
+        list)));
+
+    async function go(p) {
+      const out = await ai.runWinTool("win_list_dir", { path: p }).catch((e) => ({ ok: false, error: e.message }));
+      if (!out.ok) { notify("無法開啟", out.error); return; }
+      dir = out.data.dir;
+      crumb.textContent = dir;
+      win.setTitle(`我的電腦 — ${dir.split(/[\\/]/).pop()}`);
+      [...side.children].forEach((b) => b.classList.toggle("sel", b.dataset.path === dir));
+      const rows = out.data.entries;
+      list.replaceChildren(...(rows.length ? rows.map((e) => h("div", {
+        class: "file-row", title: "雙擊開啟",
+        ondblclick: () => {
+          const full = `${dir}\\${e.name}`;
+          if (e.dir) go(full);
+          else ai.runWinTool("win_open", { target: full }).then((r) => !r.ok && notify("無法開啟", r.error));
+        },
+      },
+        h("span", {}, e.dir ? "📁" : "📄"),
+        h("span", { class: "name" }, e.name),
+        h("span", { class: "meta" }, e.dir ? "" : `${fmtBytes(e.size)} · ${fmtTime(e.mtime)}`),
+      )) : [h("div", { class: "chat-empty" }, "（空資料夾）")]));
+    }
+
+    api("/api/win/places").then((r) => r.json()).then(({ knownFolders }) => {
+      for (const [k, p] of Object.entries(knownFolders)) {
+        const b = h("button", { onclick: () => go(p) }, PLACE_LABELS[k] || k);
+        b.dataset.path = p;
+        side.append(b);
+      }
+      go(args.path || knownFolders.Downloads || knownFolders.Desktop);
+    }).catch((e) => notify("無法讀取資料夾", e.message));
+
+    const off = on("realfs", () => dir && go(dir));
+    return { onClose: off, onArgs: (a) => a.path && go(a.path) };
+  },
+});
+
+function fmtBytes(n) {
+  if (n < 1024) return `${n} B`;
+  const u = ["KB", "MB", "GB", "TB"]; let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+  return `${n.toFixed(n < 10 ? 1 : 0)} ${u[i]}`;
+}
+
+// ============ 時光機（復原 + 活動紀錄） ============
+registerApp({
+  id: "timemachine", title: "時光機", icon: "⏪", width: 620, height: 480,
+  mount(body) {
+    let tab = "journal";
+    const tabs = h("div", { class: "tabs" });
+    const content = h("div", { class: "file-list", style: "padding:0" });
+    body.append(h("div", { class: "files" }, tabs, content));
+
+    function renderTabs() {
+      tabs.replaceChildren(
+        h("button", { class: tab === "journal" ? "sel" : "", onclick: () => { tab = "journal"; render(); } }, "⏪ 可復原的變更"),
+        h("button", { class: tab === "log" ? "sel" : "", onclick: () => { tab = "log"; render(); } }, "📜 所有活動紀錄"),
+      );
+    }
+    async function render() {
+      renderTabs();
+      if (tab === "log") {
+        const rows = [...ai.activity].reverse();
+        content.replaceChildren(...(rows.length ? rows.map((a) => h("div", { class: "tm-row", title: a.detail },
+          h("span", { class: "when" }, fmtTime(a.at)),
+          h("span", { class: a.ok ? "ok" : "bad" }, a.ok ? "✓" : "✗"),
+          h("span", { class: "what" }, `${a.label}　`, h("span", { style: "color:var(--text-dim)" }, (a.detail || "").split("\n")[0].slice(0, 80))),
+        )) : [h("div", { class: "chat-empty" }, "還沒有任何動作")]));
+        return;
+      }
+      const { entries } = await api("/api/win/journal").then((r) => r.json()).catch(() => ({ entries: [] }));
+      const rows = [...entries].reverse();
+      content.replaceChildren(...(rows.length ? rows.map((e) => h("div", { class: `tm-row ${e.undone ? "undone" : ""}` },
+        h("span", { class: "when" }, fmtTime(e.at)),
+        h("span", { class: "what" }, `${e.summary}（${e.count} 步）`),
+        e.undone ? h("span", { class: "meta" }, "已復原") : h("button", { class: "btn", onclick: async () => {
+          const ok = await confirmAction({ title: `復原「${e.summary}」？`, lines: ["檔案會搬回原本的位置，新建的空資料夾會移除"], okText: "復原" });
+          if (!ok) return;
+          const r = await api(`/api/win/undo/${e.id}`, { method: "POST", body: "{}" }).then((x) => x.json());
+          notify(r.ok ? "⏪ 已復原" : "復原失敗", (r.result || r.error || "").slice(0, 300));
+          render();
+        } }, "⏪ 復原"),
+      )) : [h("div", { class: "chat-empty" }, "還沒有可以復原的變更。Nova 搬移檔案或建立資料夾後，會出現在這裡。")]));
+    }
+    const offs = [on("realfs", render), on("activity", () => tab === "log" && render())];
+    render();
+    return { onClose: () => offs.forEach((f) => f()) };
+  },
+});
