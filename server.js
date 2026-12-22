@@ -38,7 +38,7 @@ const SYSTEM_PROMPT = `你是 AI OS 的系統核心助理「Nova」。AI OS 是�
 - 不要執行使用者沒要求的動作。
 
 其他：
-- 預設使用繁體中文，回答簡潔友善；完成後用一兩句話說明做了什麼，整理類的任務可以附上簡短的前後對照。`;
+- 用使用者的語言回答（使用者說英文就用英文，預設繁體中文），回答簡潔友善；完成後用一兩句話說明做了什麼，整理類的任務可以附上簡短的前後對照。`;
 
 // Added to the system prompt while Live mode is on (Nova sees the screen and
 // uses the mouse and keyboard through Claude's computer toolset).

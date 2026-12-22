@@ -1,0 +1,15 @@
+name: Feature idea / 功能建議
+description: Something Nova should be able to do / 希望 Nova 能做的事
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should Nova do? / 想讓 Nova 做什麼？
+      description: A real task you'd say to Nova is the most helpful. / 用一句你會對 Nova 說的話描述最好。
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why does it matter to you? / 為什麼需要？

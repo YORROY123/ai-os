@@ -1,0 +1,27 @@
+name: Bug report / 回報問題
+description: Something doesn't work / 有東西壞了
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / 發生了什麼事？
+      description: What you asked Nova to do, and what happened instead. / 你請 Nova 做什麼，結果怎麼了。
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Error message / 錯誤訊息
+      description: From the Nova bar, the browser console or the server window. Remove anything private. / 來自 Nova 小視窗、瀏覽器主控台或伺服器視窗。請先刪掉私人資訊。
+      render: text
+  - type: input
+    id: env
+    attributes:
+      label: Windows version, browser, Node.js version / Windows、瀏覽器、Node.js 版本
+      placeholder: Windows 11 Pro, Chrome 140, Node 22
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode / 模式
+      options: [Chat, Live mode (my PC), Live mode (Sandbox)]

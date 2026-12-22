@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Syntax check (server and browser code)
+        shell: bash
+        run: |
+          for f in server.js live.js win-tools.js public/js/*.js; do
+            node --check "$f"
+          done
+      - name: Compile the native Live-mode host (C#)
+        shell: powershell
+        run: |
+          Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition ([IO.File]::ReadAllText("$PWD\live-host.cs", [Text.Encoding]::UTF8))
+          "live-host.cs compiled"

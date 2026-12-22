@@ -5,6 +5,8 @@ import { h, api, notify, confirmAction, emit } from "./system.js";
 import * as ai from "./ai.js";
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+// Voice follows the browser's language (zh-TW, en-US, ja-JP...).
+const LANG = /^zh/i.test(navigator.language) ? (/^zh-(CN|SG|Hans)/i.test(navigator.language) ? "zh-CN" : "zh-TW") : navigator.language || "en-US";
 const PREFS_KEY = "aios.live";
 const prefs = { voiceOut: true, mic: true, intro: false, sandbox: false, ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") };
 const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
@@ -100,7 +102,9 @@ async function openFloating() {
 let zhVoice = null;
 function pickVoice() {
   const voices = speechSynthesis.getVoices();
-  zhVoice = voices.find((v) => /zh[-_]TW/i.test(v.lang)) || voices.find((v) => /^zh/i.test(v.lang)) || null;
+  const base = LANG.slice(0, 2);
+  zhVoice = voices.find((v) => v.lang.replace("_", "-").toLowerCase() === LANG.toLowerCase())
+    || voices.find((v) => v.lang.toLowerCase().startsWith(base)) || null;
 }
 if ("speechSynthesis" in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
 
@@ -109,7 +113,8 @@ function speak(text) {
   const clean = text.replace(/[*_`#>|]/g, "").replace(/\n+/g, "。").slice(0, 160);
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(clean);
-  u.lang = "zh-TW";
+  u.lang = /[\u4e00-\u9fff]/.test(clean) ? (LANG.startsWith("zh") ? LANG : "zh-TW") : LANG;
+  if (zhVoice && !u.lang.startsWith(zhVoice.lang.slice(0, 2))) zhVoice = null;
   if (zhVoice) u.voice = zhVoice;
   u.rate = 1.08;
   speakingUntil = Date.now() + 60_000;
@@ -127,7 +132,7 @@ function setMic(on) {
 function startRec() {
   if (!SR || recOn) return;
   rec = new SR();
-  rec.lang = "zh-TW";
+  rec.lang = LANG;
   rec.continuous = true;
   rec.interimResults = true;
   rec.onresult = (e) => {
