@@ -22,6 +22,8 @@ registerApp({
         h("div", { class: "big" }, "🪐"),
         h("div", {}, "嗨，我是 Nova，你的 AI OS 助理。"),
         h("div", {}, "我可以幫你開程式、管理檔案、寫東西、改設定。"),
+        h("button", { class: "live-cta", onclick: () => import("./live.js").then((m) => m.startLive()) },
+          h("span", { class: "live-dot" }), h("b", {}, "開始即時模式"), h("small", {}, "讓 Nova 看螢幕、動滑鼠，用說的就好")),
         h("div", { class: "suggest" }, SUGGESTIONS.map((s) => h("button", { class: "btn", onclick: () => submit(s) }, s))),
       ));
     }

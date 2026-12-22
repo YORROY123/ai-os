@@ -5,11 +5,29 @@ import { openApp, closeApp } from "./wm.js";
 
 const HISTORY_KEY = "aios.chat";
 const MAX_TOOL_ROUNDS = 25;
+const MAX_LIVE_ROUNDS = 80;   // live mode: many small screen actions
 const APPS = ["assistant", "notes", "files", "terminal", "settings", "calculator", "mycomputer", "timemachine"];
 
 // history: Anthropic `messages` array, kept verbatim (incl. thinking blocks)
 export let history = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
 let busy = false;
+
+// ---- Live mode (Nova sees the screen, uses mouse + keyboard) ----
+let live = false;
+let interrupted = null;        // reason string once the user takes back control
+let controller = null;         // aborts the in-flight /api/chat stream
+let headsUp = async () => true; // UI hook: countdown before risky actions
+export const isLive = () => live;
+export function setLive(on) { live = !!on; emit("live:mode", live); }
+export function setHeadsUpHandler(fn) { headsUp = fn; }
+
+/** Stop whatever Nova is doing right now (voice barge-in, Esc×2, mouse takeover). */
+export function interrupt(reason = "使用者打斷了") {
+  if (!busy) return false;
+  interrupted = reason;
+  controller?.abort();
+  return true;
+}
 
 function save() {
   try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history)); }
@@ -53,6 +71,7 @@ const TOOL_IMPL = {
 
 // Required string fields per tool — inputs stream eagerly, so validate before running.
 const REQUIRED = {
+  heads_up: ["message"],
   open_app: ["app", "file_path"], close_app: ["app"], list_files: ["dir"], read_file: ["path"],
   write_file: ["path", "content"], delete_file: ["path"], set_wallpaper: ["wallpaper"],
   set_theme: ["mode"], notify: ["title", "body"],
@@ -65,6 +84,11 @@ export const TOOL_LABELS = {
   win_search_files: "🖥 搜尋檔案", win_create_folder: "🖥 建立資料夾", win_move: "🖥 搬移檔案",
   win_recycle: "🖥 丟資源回收筒", win_undo: "⏪ 時光機復原", win_open: "🖥 開啟", win_list_apps: "🖥 查詢程式",
   win_launch_app: "🚀 啟動程式", win_list_windows: "🖥 查看視窗", win_close_app: "🖥 關閉程式",
+  heads_up: "⏳ 動作前倒數",
+  screenshot: "👀 看螢幕", zoom: "🔍 放大查看", left_click: "🖱 點按", right_click: "🖱 右鍵", middle_click: "🖱 中鍵",
+  double_click: "🖱 連點兩下", triple_click: "🖱 連點三下", left_click_drag: "🖱 拖曳", mouse_move: "🖱 移動滑鼠",
+  left_mouse_down: "🖱 按住", left_mouse_up: "🖱 放開", cursor_position: "🖱 滑鼠位置", scroll: "🖱 捲動",
+  type: "⌨ 打字", key: "⌨ 按鍵", hold_key: "⌨ 按住按鍵", wait: "⏱ 等待",
 };
 
 // Real-computer tools: required fields + which ones need the user's OK first.
@@ -112,6 +136,28 @@ export async function runWinTool(name, input) {
   return out;
 }
 
+// Claude's computer toolset: executed by the server's live host.
+async function runComputer(block, failedEarlier) {
+  const base = { type: "tool_result", tool_use_id: block.id, toolset_name: "computer" };
+  if (failedEarlier) return { ...base, is_error: true, content: "Not executed: an earlier computer action in this turn failed." };
+  if (interrupted) return { ...base, is_error: true, content: `Not executed: ${interrupted}` };
+  if (!block.input || typeof block.input !== "object") return { ...base, is_error: true, content: "INVALID_JSON: 參數無法解析，請重新呼叫。" };
+  try {
+    const res = await api(`/api/computer/${block.name}`, { method: "POST", body: JSON.stringify(block.input) });
+    const out = await res.json();
+    if (!out.ok) throw new Error(out.error || `HTTP ${res.status}`);
+    if (block.name !== "screenshot" && block.name !== "zoom" && block.name !== "cursor_position" && block.name !== "wait") {
+      logActivity({ tool: block.name, label: TOOL_LABELS[block.name] || block.name, ok: true, detail: block.name === "type" ? `「${block.input.text}」` : JSON.stringify(block.input) });
+    }
+    if (out.image) {
+      return { ...base, content: [{ type: "image", source: { type: "base64", media_type: out.image.media_type, data: out.image.data } }] };
+    }
+    return { ...base, content: [{ type: "text", text: out.text || "OK" }] };
+  } catch (err) {
+    return { ...base, is_error: true, content: err.message };
+  }
+}
+
 async function runTool(block) {
   const input = block.input;
   const fail = (msg) => ({ type: "tool_result", tool_use_id: block.id, is_error: true, content: msg });
@@ -124,6 +170,13 @@ async function runTool(block) {
     missing.push("moves");
   }
   if (missing.length) return fail(`INVALID_JSON: 缺少或錯誤的參數：${missing.join(", ")}，請重新呼叫。`);
+
+  if (block.name === "heads_up") {
+    const ok = await headsUp(String(input.message || ""), Math.max(3, Math.min(8, Number(input.seconds) || 4)));
+    logActivity({ tool: "heads_up", label: TOOL_LABELS.heads_up, ok, detail: `${input.message}${ok ? "" : "（使用者取消）"}` });
+    return ok ? { type: "tool_result", tool_use_id: block.id, content: "使用者沒有喊停，可以繼續。" }
+      : fail("使用者取消了這個動作。不要執行，停下來問使用者想怎麼做。");
+  }
 
   if (!isWin) {
     try { return { type: "tool_result", tool_use_id: block.id, content: String(TOOL_IMPL[block.name](input)) }; }
@@ -151,7 +204,7 @@ async function runTool(block) {
 
 // ---- Streaming one turn ----
 async function streamTurn(messages, handlers, signal) {
-  const res = await api("/api/chat", { method: "POST", body: JSON.stringify({ messages }), signal });
+  const res = await api("/api/chat", { method: "POST", body: JSON.stringify({ messages, live }), signal });
   if (!res.ok || !res.body) {
     const t = await res.text().catch(() => "");
     throw new Error(`伺服器回應 ${res.status}：${t}`);
@@ -176,7 +229,7 @@ async function streamTurn(messages, handlers, signal) {
       const payload = data ? JSON.parse(data) : {};
       if (event === "text") handlers.onText?.(payload.text);
       else if (event === "thinking") handlers.onThinking?.();
-      else if (event === "tool_start") handlers.onToolStart?.(payload.name);
+      else if (event === "tool_start") handlers.onToolStart?.(payload.name, payload.toolset);
       else if (event === "error") throw new Error(payload.message);
       else if (event === "done") final = payload;
     }
@@ -193,21 +246,29 @@ async function streamTurn(messages, handlers, signal) {
 export async function ask(text, handlers = {}) {
   if (busy) throw new Error("Nova 正在忙，請稍候");
   busy = true;
+  interrupted = null;
   emit("chat:busy", true);
   const snapshot = history.length;
-  history.push({ role: "user", content: text });
+  // After an interruption the history can end with our tool results: keep the
+  // roles alternating by adding the new words to that same user turn.
+  const last = history[history.length - 1];
+  if (last?.role === "user" && Array.isArray(last.content)) last.content.push({ type: "text", text });
+  else history.push({ role: "user", content: text });
   emit("chat:user", text);
   handlers.onUser?.(text);
   const fanout = (name, ...a) => { handlers[name]?.(...a); emit(`chat:${name}`, a); };
 
   try {
-    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    const maxRounds = live ? MAX_LIVE_ROUNDS : MAX_TOOL_ROUNDS;
+    for (let round = 0; round < maxRounds; round++) {
+      if (interrupted) break;
       fanout("onTurnStart");
+      controller = new AbortController();
       const final = await streamTurn(history, {
         onText: (t) => fanout("onText", t),
         onThinking: () => fanout("onThinking"),
-        onToolStart: (n) => fanout("onToolStart", n),
-      });
+        onToolStart: (n, ts) => fanout("onToolStart", n, ts),
+      }, controller.signal);
       history.push({ role: "assistant", content: final.content });
       fanout("onTurnEnd");
 
@@ -221,22 +282,45 @@ export async function ask(text, handlers = {}) {
       }
       if (final.stop_reason !== "tool_use") break;
 
-      // Run sequentially: confirmations appear one at a time, in order.
+      // Run sequentially: confirmations appear one at a time, in order. Every
+      // tool_use gets a result, even after an interruption.
       const results = [];
+      let computerFailed = false;
       for (const b of final.content.filter((x) => x.type === "tool_use")) {
-        const r = await runTool(b);
+        let r;
+        if (b.toolset_name === "computer") {
+          r = await runComputer(b, computerFailed);
+          if (r.is_error) computerFailed = true;
+        } else if (interrupted) {
+          r = { type: "tool_result", tool_use_id: b.id, is_error: true, content: `Not executed: ${interrupted}` };
+        } else {
+          r = await runTool(b);
+        }
         fanout("onToolResult", b.name, r);
         results.push(r);
       }
       history.push({ role: "user", content: results });
     }
     save();
+    if (interrupted) fanout("onInterrupted", interrupted);
   } catch (err) {
-    // Roll back the incomplete exchange so the history stays valid.
-    history.length = snapshot;
-    save();
-    fanout("onError", err.message);
+    if (interrupted) {
+      // Stopped mid-stream: the partial reply is dropped, the history up to the
+      // last complete step stays (it still ends with a user turn).
+      save();
+      fanout("onInterrupted", interrupted);
+    } else {
+      // Roll back the incomplete exchange so the history stays valid.
+      history.length = snapshot;
+      if (history[history.length - 1]?.role === "user" && Array.isArray(history[history.length - 1].content)) {
+        const c = history[history.length - 1].content;
+        if (c[c.length - 1]?.type === "text" && c[c.length - 1].text === text) c.pop();
+      }
+      save();
+      fanout("onError", err.message);
+    }
   } finally {
+    controller = null;
     busy = false;
     emit("chat:busy", false);
     fanout("onDone");
@@ -249,6 +333,7 @@ export function transcript() {
   for (const m of history) {
     if (m.role === "user") {
       if (typeof m.content === "string") out.push({ role: "user", text: m.content });
+      else for (const b of m.content) if (b.type === "text") out.push({ role: "user", text: b.text });
       continue;
     }
     const texts = [], tools = [];

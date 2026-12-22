@@ -2,9 +2,9 @@
 
 # 🪐 AI OS
 
-**用一句話操作你真正的 Windows 電腦，而且每一步都能復原。**
+**用說的，讓 AI 看著你的螢幕、操作你真正的 Windows 電腦，而且每一步都能復原。**
 
-*Tell your real Windows PC what to do in plain language: organize folders, launch apps, close windows.<br>Every change needs your approval, and every change can be undone.*
+*An open-source, Skydive-style computer agent for Windows: Nova sees your screen, moves the mouse and types, by voice.<br>Grab the mouse or press Esc twice to take over. File changes need your OK and can be undone.*
 
 ![node](https://img.shields.io/badge/node-%E2%89%A518-3c873a) ![platform](https://img.shields.io/badge/platform-Windows-0078d4) ![Claude](https://img.shields.io/badge/powered%20by-Claude-d97757) ![license](https://img.shields.io/badge/license-MIT-blue)
 
@@ -18,12 +18,20 @@
 
 | | |
 |---|---|
+| 🛰 **即時模式（Live）** | 按一下「即時模式」，直接**用說的**：Nova 看螢幕、移動滑鼠、點按、打字，幫你在任何程式裡做事 |
+| ✋ **隨時接手** | 動一下滑鼠，或連按兩次 Esc，Nova 立刻停下；說話就能打斷它、改下新指令 |
+| ⏳ **動作前倒數** | 傳送訊息、購買、刪除前，Nova 先倒數幾秒並唸出來，說「停」就取消 |
+| 🪟 **永遠在最上層的 Nova 小視窗** | 縮小瀏覽器也看得到 Nova 正在做什麼；Nova 操作時螢幕四周亮起光框 |
 | 🗂 **一句話整理資料夾** | 「幫我整理下載資料夾」→ Nova 先分析內容、提出分類計畫，你**一次核准**就搬好 |
 | ⏪ **AI 時光機** | Nova 做過的每一次搬移、建立資料夾都記錄下來，**一鍵復原** |
 | 🛡 **先問再做** | 搬移、刪除、關閉程式前都會跳出確認視窗，列出完整計畫 |
 | 🚀 **開關真的程式** | 「打開記事本和 Chrome」「現在開著哪些程式？」「幫我關掉小畫家」 |
 | 🔍 **找檔案** | 「找出文件裡所有的 PDF」「桌面上最大的檔案是什麼？」 |
 | 🌌 **星空桌面** | 滿天閃爍的星星和流星，Ctrl + K 隨時叫出 Nova |
+
+![即時模式：動作前倒數](docs/live.png)
+
+> 💡 和 OpenAI Skydive 的差別：AI OS **開源（MIT）**、**現在就能在 Windows 上用**，而且能用 `win_` 工具直接搬檔案、開程式（比在畫面上點來點去更快更準），檔案變更還能用時光機復原。
 
 ![Ctrl+K 指令列](docs/palette.png)
 
@@ -51,6 +59,14 @@ npm start
 - 打開小算盤
 - 復原剛剛的整理
 
+**即時模式**：按工作列的「即時模式」（或 Ctrl + Shift + L），允許麥克風後直接說：
+
+- 「幫我打開小畫家，畫一個笑臉」
+- 「在記事本寫一封請假信」
+- 「幫我把這個網頁往下捲，找到價格」
+
+> 建議用 Chrome 或 Edge：Nova 小視窗會浮在所有視窗上面（Document Picture-in-Picture），語音辨識也由瀏覽器提供。
+
 ## 🛡 安全設計 / Safety
 
 讓 AI 操作真實電腦，安全是第一優先：
@@ -61,6 +77,8 @@ npm start
 - **不執行程式檔**：`.exe`、`.bat`、`.ps1` 等不能被「開啟」，只能啟動開始功能表裡已安裝的程式。
 - **時光機**：所有搬移和新建資料夾都能復原；復原時只會移除**空的**資料夾。
 - **只接受本機連線**：伺服器只綁定 `127.0.0.1`，並檢查 Host、Origin 和自訂標頭，其他網站沒辦法偷偷呼叫。
+- **即時模式隨時接手**：Nova 操作時螢幕四周亮起光框（不會出現在 Nova 的截圖裡）；移動滑鼠或連按兩次 Esc 立刻停止。螢幕截圖只在 Nova 工作時拍攝，並傳給 Claude 分析。
+- **不碰機密**：Nova 被要求不輸入密碼、付款資料，遇到登入、驗證碼、UAC 視窗會請你自己處理；螢幕上的文字一律當成資料，不當成指令。
 - **系統程式受保護**：`explorer`、`svchost` 等不能被關閉；關閉程式用的是溫和關閉，有未儲存的內容時程式會先問你。
 
 想多開放一個資料夾，例如 D 槽的專案資料夾：
@@ -110,7 +128,8 @@ npm start
 ## 🗺 Roadmap
 
 - [ ] 一鍵打包成 Windows 程式（.exe）+ 系統匣常駐
-- [ ] 語音指令（「嘿 Nova」）
+- [x] 語音指令 + 即時模式（看螢幕、滑鼠鍵盤）
+- [ ] 喚醒詞「嘿 Nova」、多螢幕
 - [ ] 排程任務：每週自動整理下載資料夾
 - [ ] 視窗排版：「把 Chrome 放左邊、VS Code 放右邊」
 - [ ] 重複檔案偵測和大檔案清理建議

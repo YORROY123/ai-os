@@ -2,6 +2,7 @@
 import { h, on, api, applySettings, settings, setTheme, renderMarkdown } from "./system.js";
 import { apps, openApp, taskList, toggleFromTaskbar, activeId } from "./wm.js";
 import * as ai from "./ai.js";
+import * as live from "./live.js";
 import "./apps.js";
 
 applySettings();
@@ -78,6 +79,15 @@ pInput.addEventListener("keydown", (e) => {
     onDone: () => { if (!reply && !textEl.textContent.startsWith("⚠")) textEl.textContent = "✓ 完成"; },
   });
 });
+
+// ---- Live mode ----
+const liveBtn = document.getElementById("live-btn");
+liveBtn.onclick = () => live.toggleLive();
+on("live:active", (on) => liveBtn.classList.toggle("on", on));
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "l") { e.preventDefault(); live.toggleLive(); }
+});
+api("/api/info").then((r) => r.json()).then((i) => { if (!i.live) liveBtn.hidden = true; }).catch(() => {});
 
 // ---- Boot ----
 setTimeout(() => {
