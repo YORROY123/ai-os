@@ -33,12 +33,18 @@ const server = spawn(process.execPath, ["server.js"], { env: { ...process.env, P
 await step("server answers /api/info", async () => {
   for (let i = 0; i < 120; i++) {
     try {
-      const r = await fetch(`http://127.0.0.1:${PORT}/api/info`);
+      const r = await fetch(`http://127.0.0.1:${PORT}/api/info`, { headers: { "x-ai-os": "1" } });
       if (r.ok) { const j = await r.json(); assert(j.model, "no model in /api/info"); return `model ${j.model}, live ${j.live}`; }
     } catch { /* not up yet */ }
     await sleep(500);
   }
   throw new Error("server did not answer within 60 s");
+});
+await step("API refuses other web pages", async () => {
+  const noHeader = await fetch(`http://127.0.0.1:${PORT}/api/info`);
+  assert(noHeader.status === 403, `no header: HTTP ${noHeader.status}`);
+  const evil = await fetch(`http://127.0.0.1:${PORT}/api/info`, { headers: { "x-ai-os": "1", origin: "https://evil.example" } });
+  assert(evil.status === 403, `foreign origin: HTTP ${evil.status}`);
 });
 await step("server serves the desktop page", async () => {
   const r = await fetch(`http://127.0.0.1:${PORT}/`);
