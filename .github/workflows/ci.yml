@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -21,7 +22,7 @@ jobs:
       - name: Syntax check (server and browser code)
         shell: bash
         run: |
-          for f in server.js live.js win-tools.js public/js/*.js; do
+          for f in server.js live.js win-tools.js public/js/*.js scripts/*.mjs; do
             node --check "$f"
           done
       - name: Compile the native Live-mode host (C#)
@@ -29,3 +30,26 @@ jobs:
         run: |
           Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition ([IO.File]::ReadAllText("$PWD\live-host.cs", [Text.Encoding]::UTF8))
           "live-host.cs compiled"
+
+  desktop:
+    # A real Windows desktop in the cloud: start the server and the Live-mode host,
+    # take real screenshots, move the real mouse and type into a real Notepad.
+    runs-on: windows-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Smoke test on a real desktop
+        run: node scripts/smoke.mjs
+        timeout-minutes: 10
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-screenshots
+          path: smoke-out/
+          if-no-files-found: ignore
