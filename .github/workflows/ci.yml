@@ -53,3 +53,46 @@ jobs:
           name: desktop-screenshots
           path: smoke-out/
           if-no-files-found: ignore
+
+  claude:
+    # Real Claude on a real (throwaway) Windows desktop. Costs API credits, so it
+    # runs only when started by hand: Actions → CI → Run workflow.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    needs: desktop
+    steps:
+      - name: Check that the API key is set
+        shell: bash
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error::The ANTHROPIC_API_KEY secret is empty. Set it with: gh secret set ANTHROPIC_API_KEY"
+            exit 1
+          fi
+          echo "key is set (${#ANTHROPIC_API_KEY} characters)"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Claude opens Notepad and types a sentence
+        run: node scripts/claude-demo.mjs
+        timeout-minutes: 15
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: Turn the screenshots into a video
+        if: always()
+        shell: bash
+        run: |
+          if command -v ffmpeg >/dev/null && ls smoke-out/claude/*.jpg >/dev/null 2>&1; then
+            ffmpeg -loglevel error -framerate 1.5 -pattern_type sequence -i smoke-out/claude/%03d.jpg -vf "scale=1024:-2,format=yuv420p" smoke-out/claude-demo.mp4 || true
+          fi
+      - name: Upload screenshots and video
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: claude-demo
+          path: smoke-out/
+          if-no-files-found: ignore
