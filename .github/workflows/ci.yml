@@ -22,9 +22,11 @@ jobs:
       - name: Syntax check (server and browser code)
         shell: bash
         run: |
-          for f in server.js live.js win-tools.js public/js/*.js scripts/*.mjs; do
+          for f in server.js live.js win-tools.js public/js/*.js public/js/i18n/*.js scripts/*.mjs; do
             node --check "$f"
           done
+      - name: Every English UI string has a translation
+        run: node scripts/check-i18n.mjs
       - name: Compile the native Live-mode host (C#)
         shell: powershell
         run: |

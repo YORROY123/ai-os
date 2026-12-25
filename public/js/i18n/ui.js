@@ -1,0 +1,107 @@
+// English for the desktop shell: index.html, main.js, wm.js and live.js (Live mode).
+export default {
+  // index.html
+  "告訴 Nova 你想做什麼": "Tell Nova what you want to do",
+  "例如：幫我建立一份明天的待辦清單並打開記事本": "e.g. Make me a to-do list for tomorrow and open Notes",
+  "Enter 送出 · Esc 關閉 · 對話會同步到「AI 助理」": "Enter to send · Esc to close · The chat syncs to “AI Assistant”",
+  "訪客": "Guest",
+  "重新開機": "Restart",
+  "開始": "Start",
+  "問 Nova…": "Ask Nova…",
+  "即時模式": "Live mode",
+  "即時模式：Nova 看螢幕、用滑鼠鍵盤幫你做事，用說的就好（Ctrl+Shift+L）": "Live mode: Nova sees your screen and uses the mouse and keyboard for you. Just say it (Ctrl+Shift+L)",
+  "切換主題": "Toggle theme",
+
+  // main.js
+  "雙擊開啟": "Double-click to open",
+  "Nova 思考中…": "Nova is thinking…",
+  "✓ 完成": "✓ Done",
+
+  // wm.js
+  "沒有這個應用程式：{id}": "No such app: {id}",
+  "最小化": "Minimize",
+  "最大化": "Maximize",
+  "關閉": "Close",
+
+  // live.js — the bar
+  "準備好了": "Ready",
+  "麥克風（說話就能下指令或打斷 Nova）": "Microphone (speak to give a command or interrupt Nova)",
+  "Nova 講話": "Nova speaks",
+  "說話，或在這裡打字…": "Speak, or type here…",
+  "停止 Nova 目前的動作": "Stop what Nova is doing",
+  "你按了停止": "You pressed stop",
+  "結束即時模式": "End Live mode",
+  "切換：在你的電腦上操作 / 在 Windows 沙箱裡操作": "Switch: work on your PC / work in Windows Sandbox",
+  "Nova · 沙盒模式": "Nova · Sandbox",
+  "這個瀏覽器不支援語音輸入（請用 Chrome 或 Edge）": "This browser doesn't support voice input (use Chrome or Edge)",
+  "無法使用麥克風": "Can't use the microphone",
+  "請允許瀏覽器使用麥克風，或直接打字。": "Allow the browser to use the microphone, or just type.",
+
+  // live.js — running a command
+  "你說了「{text}」": "You said “{text}”",
+  "使用者打斷並說：「{text}」": "The user interrupted and said: “{text}”",
+  "思考中…": "Thinking…",
+  "「{text}」": "“{text}”",
+  "連線到沙箱…": "Connecting to the sandbox…",
+  "第一次啟動沙箱大約要 30–60 秒": "The first sandbox start takes about 30–60 seconds",
+  "無法控制電腦": "Can't control the PC",
+  "🔎 自我檢查中…": "🔎 Self-checking…",
+  "另一個 AI 正在看螢幕，確認真的完成了": "Another AI is looking at the screen to confirm it's really done",
+  "🔎 已確認完成": "🔎 Confirmed done",
+  "🔎 還沒完成，繼續修正": "🔎 Not done yet, fixing",
+  "檢查發現還沒完成，繼續修正…": "The check found it isn't done yet, fixing…",
+  "🔎 無法確認": "🔎 Couldn't confirm",
+  "整理筆記中…": "Tidying notes…",
+  "步驟很多，先把進度整理成摘要，讓 Nova 保持快速": "Lots of steps, so Nova is summarizing progress to stay fast",
+  "🗒 已整理進度": "🗒 Progress summarized",
+  "✋ 已停下": "✋ Stopped",
+  "{why}。說話或輸入新指令，Nova 會接著做。": "{why}. Speak or type a new command and Nova will carry on.",
+  "出了點問題": "Something went wrong",
+  "完成 ✓ 已檢查": "Done ✓ Checked",
+  "完成 ✓": "Done ✓",
+
+  // live.js — heads-up countdown
+  "Nova 正在操作": "Nova is working",
+  "⏳ 即將執行，說「停」或按取消": "⏳ About to run. Say “stop” or press Cancel",
+  "取消": "Cancel",
+  "即將{x}（說「停」可取消）": "About to {x} (say “stop” to cancel)",
+
+  // live.js — taking over
+  "你連按了兩次 Esc": "You pressed Esc twice",
+  "你移動了滑鼠": "You moved the mouse",
+  "{why}，使用者收回了控制權": "{why}, the user took over",
+  "✋ 交給你了": "✋ You've got it",
+  "{why}。要 Nova 繼續，說話或輸入指令就好。": "{why}. To have Nova continue, just speak or type a command.",
+  "好，交給你。": "OK, over to you.",
+  "控制程式已停止": "The control program stopped",
+  "下一個指令會自動重新啟動。": "It will restart with the next command.",
+
+  // live.js — intro dialog and start
+  "開始即時模式：讓 Nova 看螢幕、用滑鼠鍵盤幫你做事": "Start Live mode: let Nova see your screen and use the mouse and keyboard for you",
+  "👀 Nova 會截取你的主螢幕來看畫面，截圖會傳給 Claude 分析。": "👀 Nova takes screenshots of your main screen; they are sent to Claude for analysis.",
+  "🖱 Nova 會移動滑鼠、點按、打字，螢幕周圍會亮起紫色光框。": "🖱 Nova moves the mouse, clicks and types; a purple glow lights up around the screen.",
+  "✋ 隨時接手：移動滑鼠，或連按兩次 Esc，Nova 立刻停下。": "✋ Take over anytime: move the mouse or press Esc twice and Nova stops at once.",
+  "⏳ 傳送、購買、刪除前，Nova 會先倒數幾秒，說「停」就取消。": "⏳ Before sending, buying or deleting, Nova counts down a few seconds. Say “stop” to cancel.",
+  "🔑 Nova 不會幫你輸入密碼或付款資料，遇到會請你自己來。": "🔑 Nova never types passwords or payment details; it will ask you to do that yourself.",
+  "🎤 語音辨識由瀏覽器提供（Chrome / Edge 會把聲音送到其語音服務）。": "🎤 Speech recognition comes from the browser (Chrome / Edge send audio to their speech service).",
+  "🧪 想先放心試？按小視窗上的 🖥 切換成沙盒模式，Nova 會在用完就消失的 Windows 沙箱裡操作。": "🧪 Want to try it safely first? Press 🖥 on the small window to switch to Sandbox, and Nova works in a disposable Windows Sandbox.",
+  "開始即時模式": "Start Live mode",
+  "啟動中…": "Starting…",
+  "無法開始即時模式": "Couldn't start Live mode",
+  "正在啟動 Windows 沙箱…": "Starting Windows Sandbox…",
+  "一台乾淨、用完就消失的 Windows，第一次約 30–60 秒": "A clean, disposable Windows. The first start takes about 30–60 seconds",
+  "我在，想要我做什麼？": "I'm here. What can I do for you?",
+  "直接說話就可以，例如「幫我打開小畫家畫一個笑臉」": "Just speak, e.g. “Open Paint and draw a smiley face”",
+  "在下面輸入指令": "Type a command below",
+  "即時模式已結束": "Live mode ended",
+
+  // live.js — PC / sandbox switch
+  "這台電腦還沒開啟 Windows 沙箱": "Windows Sandbox isn't turned on on this PC",
+  "開啟方式：用系統管理員身分開 PowerShell，執行 Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All，重新開機後再按 🧪（需要 Windows 專業版或企業版）。": "To turn it on: open PowerShell as administrator, run Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All, restart, then press 🧪 (needs Windows Pro or Enterprise).",
+  "切換回你的電腦…": "Switching back to your PC…",
+  "切換失敗": "Switch failed",
+  "🧪 沙盒模式：Nova 在沙箱裡操作": "🧪 Sandbox: Nova works inside the sandbox",
+  "🖥 回到你的電腦": "🖥 Back on your PC",
+  "沙箱裡的東西不會影響你的電腦，關掉沙箱視窗就全部消失。": "Nothing in the sandbox affects your PC; close the sandbox window and it's all gone.",
+  "Nova 會操作你的主螢幕。": "Nova will work on your main screen.",
+};

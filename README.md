@@ -57,7 +57,7 @@ Open **http://localhost:3000** in Chrome or Edge and press **Live mode** (or <kb
 - "Scroll down this page and find the price"
 - "Clean up my Downloads folder" / "Undo that"
 
-The Nova bar floats above all windows (Document Picture-in-Picture), and speech recognition comes from the browser. Voice follows your browser language, and Nova replies in the language you use. (The desktop UI is in Traditional Chinese for now; an English UI is on the roadmap.)
+The Nova bar floats above all windows (Document Picture-in-Picture), and speech recognition comes from the browser. The UI comes in English and Traditional Chinese and follows your browser language (switch anytime from the start menu, or open `/?lang=en`). Voice and Nova's replies follow the same language.
 
 ## Safety
 
@@ -113,7 +113,7 @@ Several reliability and safety ideas follow [NVIDIA NOCA](https://github.com/NVI
 - [ ] One-click installer (.exe) with a tray icon
 - [ ] "Hey Nova" wake word, multi-monitor
 - [ ] Scheduled tasks ("tidy my Downloads every Friday")
-- [ ] English UI
+- [x] English UI
 - [ ] macOS / Linux
 
 Issues and PRs welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). If AI OS is useful to you, a ⭐ helps a lot!

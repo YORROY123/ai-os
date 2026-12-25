@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { initWinTools, runWinTool, journalEntries, undoById, allowedRoots, knownFolders } from "./win-tools.js";
-import { liveStart, liveStop, liveStatus, liveLabel, liveEvents, runComputer, stopLiveHost, liveForeground, sandboxAvailable } from "./live.js";
+import { liveStart, liveStop, liveStatus, liveLabel, liveHint, liveEvents, runComputer, stopLiveHost, liveForeground, sandboxAvailable } from "./live.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(here, "public");
@@ -64,6 +64,9 @@ const SANDBOX_PROMPT = `
 【沙盒模式】你現在操作的是「Windows 沙箱」：一台乾淨、關掉就整個消失的 Windows，不是使用者的電腦，裡面沒有使用者的檔案、帳號和登入。
 - win_ 開頭的工具會動到使用者「真正的電腦」，沙盒模式下不要用（會被拒絕）。開程式請用開始功能表、Win+R 或工作列。
 - 沙箱可以上網；其他規則（heads_up、不輸入密碼與付款資料）照舊。`;
+
+const EN_UI_PROMPT = `
+- The user's interface is in English: reply in English by default (use another language only if the user writes in it). Speak of folders by the names the user sees.`;
 
 const LIVE_OFF_PROMPT = `
 
@@ -204,17 +207,20 @@ async function readJson(req, limit = 8 * 1024 * 1024) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
-function describeError(err) {
+function describeError(err, en = false) {
+  const m = err?.message ?? String(err);
   if (err instanceof Anthropic.AuthenticationError) {
-    return "尚未設定 Claude 憑證：請執行 `ant auth login`，或設定 ANTHROPIC_API_KEY 後重新啟動伺服器。";
+    return en ? "No Claude credentials yet: run `ant auth login`, or set ANTHROPIC_API_KEY, then restart the server."
+      : "尚未設定 Claude 憑證：請執行 `ant auth login`，或設定 ANTHROPIC_API_KEY 後重新啟動伺服器。";
   }
-  if (err instanceof Anthropic.RateLimitError) return "請求太頻繁，請稍後再試。";
-  if (err instanceof Anthropic.BadRequestError) return `請求格式錯誤：${err.message}`;
-  if (err instanceof Anthropic.APIError) return `Claude API 錯誤（${err.status ?? "?"}）：${err.message}`;
-  if (err?.message?.includes("credentials") || err?.message?.includes("API key")) {
-    return "找不到 Claude 憑證：請執行 `ant auth login`，或設定 ANTHROPIC_API_KEY。";
+  if (err instanceof Anthropic.RateLimitError) return en ? "Too many requests. Please try again shortly." : "請求太頻繁，請稍後再試。";
+  if (err instanceof Anthropic.BadRequestError) return en ? `Bad request: ${m}` : `請求格式錯誤：${m}`;
+  if (err instanceof Anthropic.APIError) return en ? `Claude API error (${err.status ?? "?"}): ${m}` : `Claude API 錯誤（${err.status ?? "?"}）：${m}`;
+  if (m.includes("credentials") || m.includes("API key")) {
+    return en ? "Claude credentials not found: run `ant auth login`, or set ANTHROPIC_API_KEY."
+      : "找不到 Claude 憑證：請執行 `ant auth login`，或設定 ANTHROPIC_API_KEY。";
   }
-  return `伺服器錯誤：${err?.message ?? err}`;
+  return en ? `Server error: ${m}` : `伺服器錯誤：${m}`;
 }
 
 // Only our own page may call the API: the Host must be loopback (blocks DNS
@@ -268,7 +274,18 @@ const MEMBER_LABELS = {
   type: (i) => `輸入「${String(i.text || "").slice(0, 24)}${String(i.text || "").length > 24 ? "…" : ""}」`,
   key: (i) => `按下 ${i.text}`, hold_key: (i) => `按住 ${i.text}`, wait: () => "等待畫面",
 };
-const memberLabel = (name, input = {}) => (MEMBER_LABELS[name] ? MEMBER_LABELS[name](input) : name);
+const MEMBER_LABELS_EN = {
+  screenshot: () => "looking at the screen", zoom: () => "zooming in", cursor_position: () => "checking the mouse",
+  left_click: () => "clicking", right_click: () => "right-clicking", middle_click: () => "middle-clicking",
+  double_click: () => "double-clicking", triple_click: () => "triple-clicking", left_click_drag: () => "dragging",
+  mouse_move: () => "moving the mouse", left_mouse_down: () => "holding the mouse", left_mouse_up: () => "releasing the mouse",
+  scroll: (i) => `scrolling ${i.scroll_direction || ""}`,
+  type: (i) => `typing "${String(i.text || "").slice(0, 24)}${String(i.text || "").length > 24 ? "…" : ""}"`,
+  key: (i) => `pressing ${i.text}`, hold_key: (i) => `holding ${i.text}`, wait: () => "waiting",
+};
+// Language of the person's UI, set when Live mode starts (labels on the overlay, countdown text).
+let uiEn = false;
+const memberLabel = (name, input = {}) => { const L = uiEn ? MEMBER_LABELS_EN : MEMBER_LABELS; return L[name] ? L[name](input) : name; };
 
 // Trusted policy (not the model's choice): actions that may send, pay or
 // delete for good get a countdown the user can cancel, even if Nova forgot
@@ -278,11 +295,11 @@ const BUY = /結帳|付款|購買|checkout|payment|pay now|place order|訂單/i;
 async function headsUpNeeded(name, input) {
   if (name === "key" || name === "hold_key") {
     const k = String(input.text || "").toLowerCase().replace(/\s/g, "");
-    if (/(^|\+)shift\+delete$|^delete\+shift$/.test(k)) return "按下 Shift+Delete，會永久刪除選取的項目";
+    if (/(^|\+)shift\+delete$|^delete\+shift$/.test(k)) return uiEn ? "press Shift+Delete, which permanently deletes the selection" : "按下 Shift+Delete，會永久刪除選取的項目";
     if (/^(ctrl\+|control\+|alt\+)?(return|enter|kp_enter)$/.test(k)) {
       const title = await liveForeground().catch(() => "");
-      if (SENDS_ON_ENTER.test(title)) return `在「${title.slice(0, 30)}」按下 Enter，可能會送出訊息`;
-      if (BUY.test(title)) return `在「${title.slice(0, 30)}」按下 Enter，可能會送出訂單或付款`;
+      if (SENDS_ON_ENTER.test(title)) return uiEn ? `press Enter in "${title.slice(0, 30)}", which may send a message` : `在「${title.slice(0, 30)}」按下 Enter，可能會送出訊息`;
+      if (BUY.test(title)) return uiEn ? `press Enter in "${title.slice(0, 30)}", which may place an order or pay` : `在「${title.slice(0, 30)}」按下 Enter，可能會送出訂單或付款`;
     }
   }
   return null;
@@ -298,7 +315,7 @@ async function handleComputer(req, res, name) {
       const why = await headsUpNeeded(name, input || {});
       if (why) return json(res, 200, { ok: false, needs_heads_up: why });
     }
-    liveLabel(`Nova 正在${memberLabel(name, input)}`).catch(() => {});
+    liveLabel(uiEn ? `Nova is ${memberLabel(name, input)}` : `Nova 正在${memberLabel(name, input)}`).catch(() => {});
     const out = await runComputer(name, input);
     json(res, 200, { ok: true, ...out });
   } catch (err) {
@@ -318,7 +335,10 @@ async function handleLive(req, res, action) {
   try {
     if (action === "start") {
       const b = await readJson(req).catch(() => ({}));
-      return json(res, 200, { ok: true, display: await liveStart(b?.sandbox === true) });
+      uiEn = b?.lang === "en";
+      const display = await liveStart(b?.sandbox === true);
+      if (uiEn) await liveHint("Press Esc twice or move the mouse to take over").catch(() => {});
+      return json(res, 200, { ok: true, display });
     }
     if (action === "stop") { await liveStop(); return json(res, 200, { ok: true }); }
     if (action === "label") { const b = await readJson(req); await liveLabel(b.text || ""); return json(res, 200, { ok: true }); }
@@ -369,7 +389,7 @@ async function handleAssist(req, res, kind) {
     if (kind === "verify") {
       const shot = await runComputer("screenshot");
       const text = await helperCall({
-        system: VERIFY_PROMPT,
+        system: VERIFY_PROMPT + (body?.lang === "en" ? "\nWrite the reason in English." : ""),
         maxTokens: 2000,
         messages: [{ role: "user", content: [
           { type: "text", text: `使用者的要求：${String(body.request || "").slice(0, 4000)}\n\n助理說它做了：${String(body.claim || "").slice(0, 4000)}\n\n以下是現在的螢幕：` },
@@ -396,7 +416,7 @@ async function handleAssist(req, res, kind) {
       return json(res, 200, { ok: true, summary });
     }
   } catch (err) {
-    return json(res, 200, { ok: false, error: describeError(err) });
+    return json(res, 200, { ok: false, error: describeError(err, body?.lang === "en") });
   }
   json(res, 404, { ok: false, error: "unknown" });
 }
@@ -411,15 +431,16 @@ async function handleChat(req, res) {
     return;
   }
   const messages = Array.isArray(body?.messages) ? body.messages : null;
-  const live = body?.live === true && liveStatus().running;
-  // A conversation that used the computer toolset must keep declaring it, or
-  // the API rejects the old tool calls; outside Live mode Nova is told not to use it.
-  const usedComputer = messages.some((m) => Array.isArray(m.content) && m.content.some((b) => b?.toolset_name === "computer"));
   if (!messages || messages.length === 0) {
     res.writeHead(400, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: "messages is required" }));
     return;
   }
+  const live = body?.live === true && liveStatus().running;
+  const en = body?.lang === "en";
+  // A conversation that used the computer toolset must keep declaring it, or
+  // the API rejects the old tool calls; outside Live mode Nova is told not to use it.
+  const usedComputer = messages.some((m) => Array.isArray(m.content) && m.content.some((b) => b?.toolset_name === "computer"));
 
   res.writeHead(200, {
     "Content-Type": "text/event-stream; charset=utf-8",
@@ -441,7 +462,7 @@ async function handleChat(req, res) {
       fallbacks: "default",
       thinking: { type: "adaptive" },
       output_config: { effort: EFFORT },
-      system: [{ type: "text", text: SYSTEM_PROMPT + (live ? LIVE_PROMPT + (liveStatus().sandbox ? SANDBOX_PROMPT : "") : usedComputer ? LIVE_OFF_PROMPT : ""), cache_control: { type: "ephemeral" } }],
+      system: [{ type: "text", text: SYSTEM_PROMPT + (live ? LIVE_PROMPT + (liveStatus().sandbox ? SANDBOX_PROMPT : "") : usedComputer ? LIVE_OFF_PROMPT : "") + (en ? EN_UI_PROMPT : ""), cache_control: { type: "ephemeral" } }],
       tools: live || usedComputer ? [...TOOLS, { type: "computer_toolset_20260801" }] : TOOLS,
       messages: withCacheBreakpoint(messages),
     });
@@ -465,7 +486,7 @@ async function handleChat(req, res) {
   } catch (err) {
     if (!res.writableEnded && !res.destroyed) {
       console.error("[chat]", err);
-      send("error", { message: describeError(err) });
+      send("error", { message: describeError(err, en) });
     }
   } finally {
     if (!res.writableEnded) res.end();

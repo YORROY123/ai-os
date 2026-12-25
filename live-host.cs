@@ -65,6 +65,7 @@ namespace NovaLive
     class Overlay : Form
     {
         public string Label = "Nova 正在操作";
+        public string Hint = "連按兩次 Esc 或移動滑鼠即可接手";
         Point pulse = new Point(-1, -1);
         DateTime pulseAt = DateTime.MinValue;
         float phase = 0;
@@ -124,7 +125,7 @@ namespace NovaLive
             // Status pill, top centre.
             using (Font f = new Font("Microsoft JhengHei UI", 11f, FontStyle.Bold))
             {
-                string text = "✦ " + Label + "   ·   連按兩次 Esc 或移動滑鼠即可接手";
+                string text = "✦ " + Label + "   ·   " + Hint;
                 SizeF sz = g.MeasureString(text, f);
                 RectangleF r = new RectangleF((w - sz.Width) / 2 - 18, 14, sz.Width + 36, sz.Height + 14);
                 using (GraphicsPath path = Rounded(r, r.Height / 2))
@@ -334,6 +335,7 @@ namespace NovaLive
                 case "arm": armed = true; Remember(); fgKnown = Native.GetForegroundWindow(); fgChanged = false; Ui(delegate { overlay.Show(); }); return "armed";
                 case "disarm": armed = false; ReleaseAll(); Ui(delegate { overlay.Hide(); }); return "disarmed";
                 case "label": { string l = Un64(a[2]); Ui(delegate { overlay.Label = l; }); return "ok"; }
+                case "hint": { string l = Un64(a[2]); Ui(delegate { overlay.Hint = l; }); return "ok"; }
                 case "screenshot":
                     if (SecureDesktop()) throw new Exception(SecureMsg);
                     fgKnown = Native.GetForegroundWindow(); fgChanged = false;

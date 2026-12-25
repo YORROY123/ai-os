@@ -2,6 +2,7 @@
 // OS tools Claude asks for, then sends the results back (client-side loop).
 import { fs, setTheme, setWallpaper, notify, emit, WALLPAPERS, api, confirmAction } from "./system.js";
 import { openApp, closeApp } from "./wm.js";
+import { t, LANG } from "./i18n.js";
 
 const HISTORY_KEY = "aios.chat";
 const MAX_TOOL_ROUNDS = 25;
@@ -84,17 +85,17 @@ const REQUIRED = {
 };
 
 export const TOOL_LABELS = {
-  open_app: "開啟程式", close_app: "關閉程式", list_files: "列出檔案", read_file: "讀取檔案",
-  write_file: "寫入檔案", delete_file: "刪除檔案", set_wallpaper: "更換桌布", set_theme: "切換主題", notify: "發送通知",
-  win_system_info: "🖥 系統資訊", win_list_dir: "🖥 查看資料夾", win_folder_summary: "🖥 分析資料夾",
-  win_search_files: "🖥 搜尋檔案", win_create_folder: "🖥 建立資料夾", win_move: "🖥 搬移檔案",
-  win_recycle: "🖥 丟資源回收筒", win_undo: "⏪ 時光機復原", win_open: "🖥 開啟", win_list_apps: "🖥 查詢程式",
-  win_launch_app: "🚀 啟動程式", win_list_windows: "🖥 查看視窗", win_close_app: "🖥 關閉程式",
-  heads_up: "⏳ 動作前倒數",
-  screenshot: "👀 看螢幕", zoom: "🔍 放大查看", left_click: "🖱 點按", right_click: "🖱 右鍵", middle_click: "🖱 中鍵",
-  double_click: "🖱 連點兩下", triple_click: "🖱 連點三下", left_click_drag: "🖱 拖曳", mouse_move: "🖱 移動滑鼠",
-  left_mouse_down: "🖱 按住", left_mouse_up: "🖱 放開", cursor_position: "🖱 滑鼠位置", scroll: "🖱 捲動",
-  type: "⌨ 打字", key: "⌨ 按鍵", hold_key: "⌨ 按住按鍵", wait: "⏱ 等待",
+  open_app: t("開啟程式"), close_app: t("關閉程式"), list_files: t("列出檔案"), read_file: t("讀取檔案"),
+  write_file: t("寫入檔案"), delete_file: t("刪除檔案"), set_wallpaper: t("更換桌布"), set_theme: t("切換主題"), notify: t("發送通知"),
+  win_system_info: t("🖥 系統資訊"), win_list_dir: t("🖥 查看資料夾"), win_folder_summary: t("🖥 分析資料夾"),
+  win_search_files: t("🖥 搜尋檔案"), win_create_folder: t("🖥 建立資料夾"), win_move: t("🖥 搬移檔案"),
+  win_recycle: t("🖥 丟資源回收筒"), win_undo: t("⏪ 時光機復原"), win_open: t("🖥 開啟"), win_list_apps: t("🖥 查詢程式"),
+  win_launch_app: t("🚀 啟動程式"), win_list_windows: t("🖥 查看視窗"), win_close_app: t("🖥 關閉程式"),
+  heads_up: t("⏳ 動作前倒數"),
+  screenshot: t("👀 看螢幕"), zoom: t("🔍 放大查看"), left_click: t("🖱 點按"), right_click: t("🖱 右鍵"), middle_click: t("🖱 中鍵"),
+  double_click: t("🖱 連點兩下"), triple_click: t("🖱 連點三下"), left_click_drag: t("🖱 拖曳"), mouse_move: t("🖱 移動滑鼠"),
+  left_mouse_down: t("🖱 按住"), left_mouse_up: t("🖱 放開"), cursor_position: t("🖱 滑鼠位置"), scroll: t("🖱 捲動"),
+  type: t("⌨ 打字"), key: t("⌨ 按鍵"), hold_key: t("⌨ 按住按鍵"), wait: t("⏱ 等待"),
 };
 
 // Real-computer tools: required fields + which ones need the user's OK first.
@@ -108,13 +109,13 @@ const CONFIRM = {
     const base = commonDir(i.moves.flatMap((m) => [m.from, m.to]));
     const rel = (p) => (base && p.toLowerCase().startsWith(base.toLowerCase()) ? p.slice(base.length).replace(/^[\\/]/, "") : p);
     return {
-      title: `搬移 / 重新命名 ${i.moves.length} 個項目`,
+      title: t("搬移 / 重新命名 {n} 個項目", { n: i.moves.length }),
       lines: [...(base ? [`📂 ${base}`, ""] : []), ...i.moves.map((m) => `${rel(m.from)}  →  ${rel(m.to)}`)],
-      okText: "核准計畫",
+      okText: t("核准計畫"),
     };
   },
-  win_recycle: (i) => ({ title: "移到資源回收筒", lines: [i.path], danger: true, okText: "移到回收筒" }),
-  win_close_app: (i) => ({ title: `關閉 ${i.process_name} 的視窗`, lines: ["程式會照常詢問是否儲存未儲存的內容"], okText: "關閉" }),
+  win_recycle: (i) => ({ title: t("移到資源回收筒"), lines: [i.path], danger: true, okText: t("移到回收筒") }),
+  win_close_app: (i) => ({ title: t("關閉 {name} 的視窗", { name: i.process_name }), lines: [t("程式會照常詢問是否儲存未儲存的內容")], okText: t("關閉") }),
 };
 
 function commonDir(paths) {
@@ -164,7 +165,7 @@ async function runComputer(block, failedEarlier) {
       // Trusted policy: this action may send, pay or delete for good.
       const recent = Date.now() - lastHeadsUpOk < 20_000;
       const ok = recent || (await headsUp(out.needs_heads_up, 4));
-      logActivity({ tool: "heads_up", label: TOOL_LABELS.heads_up, ok, detail: `${out.needs_heads_up}${ok ? "" : "（使用者取消）"}` });
+      logActivity({ tool: "heads_up", label: TOOL_LABELS.heads_up, ok, detail: `${out.needs_heads_up}${ok ? "" : t("（使用者取消）")}` });
       if (!ok) return { ...base, is_error: true, content: "使用者取消了這個動作（它可能會送出、付款或永久刪除）。不要執行，停下來問使用者想怎麼做。" };
       if (!recent) lastHeadsUpOk = Date.now();
       out = await call({ ...block.input, confirmed: true });
@@ -198,7 +199,7 @@ async function runTool(block) {
   if (block.name === "heads_up") {
     const ok = await headsUp(String(input.message || ""), Math.max(3, Math.min(8, Number(input.seconds) || 4)));
     if (ok) lastHeadsUpOk = Date.now();
-    logActivity({ tool: "heads_up", label: TOOL_LABELS.heads_up, ok, detail: `${input.message}${ok ? "" : "（使用者取消）"}` });
+    logActivity({ tool: "heads_up", label: TOOL_LABELS.heads_up, ok, detail: `${input.message}${ok ? "" : t("（使用者取消）")}` });
     return ok ? { type: "tool_result", tool_use_id: block.id, content: "使用者沒有喊停，可以繼續。" }
       : fail("使用者取消了這個動作。不要執行，停下來問使用者想怎麼做。");
   }
@@ -213,7 +214,7 @@ async function runTool(block) {
   if (CONFIRM[block.name]) {
     const ok = await confirmAction(CONFIRM[block.name](input));
     if (!ok) {
-      logActivity({ tool: block.name, label, ok: false, detail: "使用者拒絕" });
+      logActivity({ tool: block.name, label, ok: false, detail: t("使用者拒絕") });
       return fail("使用者拒絕了這個動作。請不要重試或換方式執行，先問使用者想怎麼做。");
     }
   }
@@ -230,10 +231,10 @@ async function runTool(block) {
 
 // ---- Streaming one turn ----
 async function streamTurn(messages, handlers, signal) {
-  const res = await api("/api/chat", { method: "POST", body: JSON.stringify({ messages, live }), signal });
+  const res = await api("/api/chat", { method: "POST", body: JSON.stringify({ messages, live, lang: LANG }), signal });
   if (!res.ok || !res.body) {
-    const t = await res.text().catch(() => "");
-    throw new Error(`伺服器回應 ${res.status}：${t}`);
+    const detail = await res.text().catch(() => "");
+    throw new Error(t("伺服器回應 {status}：{detail}", { status: res.status, detail }));
   }
   const reader = res.body.getReader();
   const dec = new TextDecoder();
@@ -260,7 +261,7 @@ async function streamTurn(messages, handlers, signal) {
       else if (event === "done") final = payload;
     }
   }
-  if (!final) throw new Error("連線中斷，沒有收到完整回應");
+  if (!final) throw new Error(t("連線中斷，沒有收到完整回應"));
   return final;
 }
 
@@ -270,7 +271,7 @@ async function streamTurn(messages, handlers, signal) {
  *           onToolResult(name, result), onTurnEnd(), onError(msg), onDone()
  */
 export async function ask(text, handlers = {}) {
-  if (busy) throw new Error("Nova 正在忙，請稍候");
+  if (busy) throw new Error(t("Nova 正在忙，請稍候"));
   busy = true;
   interrupted = null;
   emit("chat:busy", true);
@@ -295,7 +296,7 @@ export async function ask(text, handlers = {}) {
       fanout("onTurnStart");
       controller = new AbortController();
       const final = await streamTurn(history, {
-        onText: (t) => fanout("onText", t),
+        onText: (d) => fanout("onText", d),
         onThinking: () => fanout("onThinking"),
         onToolStart: (n, ts) => fanout("onToolStart", n, ts),
       }, controller.signal);
@@ -303,11 +304,11 @@ export async function ask(text, handlers = {}) {
       fanout("onTurnEnd");
 
       if (final.stop_reason === "refusal") {
-        fanout("onError", "這個請求被安全機制拒絕了，換個說法試試。");
+        fanout("onError", t("這個請求被安全機制拒絕了，換個說法試試。"));
         break;
       }
       if (final.stop_reason === "max_tokens") {
-        fanout("onError", "回應太長被截斷了。");
+        fanout("onError", t("回應太長被截斷了。"));
         break;
       }
       if (final.stop_reason !== "tool_use") {
@@ -392,9 +393,9 @@ async function compact(request, fanout) {
   if (history[history.length - 1]?.role !== "user") return;
   fanout("onCompact", "start");
   try {
-    const res = await api("/api/assist/summarize", { method: "POST", body: JSON.stringify({ messages: history }) });
+    const res = await api("/api/assist/summarize", { method: "POST", body: JSON.stringify({ messages: history, lang: LANG }) });
     const out = await res.json();
-    if (!out.ok || !out.summary) throw new Error(out.error || "沒有摘要");
+    if (!out.ok || !out.summary) throw new Error(out.error || t("沒有摘要"));
     const archive = history.slice();
     history.length = 0;
     history.push({ role: "user", content: [{ type: "text", text:
@@ -408,7 +409,7 @@ async function compact(request, fanout) {
 
 async function verify(request, claim) {
   try {
-    const res = await api("/api/assist/verify", { method: "POST", body: JSON.stringify({ request, claim }) });
+    const res = await api("/api/assist/verify", { method: "POST", body: JSON.stringify({ request, claim, lang: LANG }) });
     const out = await res.json();
     if (!out.ok) return { verdict: "unsure", reason: out.error || "" };
     return out;

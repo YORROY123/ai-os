@@ -1,5 +1,6 @@
 // Window manager: open / focus / drag / resize / minimize / maximize / close.
 import { h, emit } from "./system.js";
+import { t } from "./i18n.js";
 
 const registry = new Map(); // appId -> app definition
 const windows = new Map();  // appId -> { el, app, state }
@@ -13,7 +14,7 @@ export function isOpen(id) { return windows.has(id); }
 
 export function openApp(id, args = {}) {
   const app = registry.get(id);
-  if (!app) throw new Error(`沒有這個應用程式：${id}`);
+  if (!app) throw new Error(t("沒有這個應用程式：{id}", { id }));
 
   const existing = windows.get(id);
   if (existing) {
@@ -36,9 +37,9 @@ export function openApp(id, args = {}) {
     h("div", { class: "win-title" },
       titleText,
       h("div", { class: "win-btns" },
-        h("button", { title: "最小化", onclick: (e) => { e.stopPropagation(); minimize(id); } }, "—"),
-        h("button", { title: "最大化", onclick: (e) => { e.stopPropagation(); toggleMax(id); } }, "▢"),
-        h("button", { class: "close", title: "關閉", onclick: (e) => { e.stopPropagation(); closeApp(id); } }, "✕"),
+        h("button", { title: t("最小化"), onclick: (e) => { e.stopPropagation(); minimize(id); } }, "—"),
+        h("button", { title: t("最大化"), onclick: (e) => { e.stopPropagation(); toggleMax(id); } }, "▢"),
+        h("button", { class: "close", title: t("關閉"), onclick: (e) => { e.stopPropagation(); closeApp(id); } }, "✕"),
       ),
     ),
     body,

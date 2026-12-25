@@ -4,13 +4,16 @@ import { apps, openApp, taskList, toggleFromTaskbar, activeId } from "./wm.js";
 import * as ai from "./ai.js";
 import * as live from "./live.js";
 import "./apps.js";
+import { t, isZh, LOCALE, setLang, translateDom } from "./i18n.js";
+
+translateDom(); // static text in index.html, before the boot screen lifts
 
 applySettings();
 
 // ---- Desktop icons ----
 const icons = document.getElementById("desktop-icons");
 for (const app of apps()) {
-  icons.append(h("div", { class: "desk-icon", ondblclick: () => openApp(app.id), title: "雙擊開啟" },
+  icons.append(h("div", { class: "desk-icon", ondblclick: () => openApp(app.id), title: t("雙擊開啟") },
     h("div", { class: "ico" }, app.icon), h("div", { class: "lbl" }, app.title)));
 }
 
@@ -26,6 +29,10 @@ document.addEventListener("pointerdown", (e) => {
   if (!startMenu.hidden && !e.target.closest("#start-menu, #start-btn")) startMenu.hidden = true;
 });
 document.getElementById("btn-restart").onclick = () => location.reload();
+const langBtn = document.getElementById("btn-lang");
+langBtn.textContent = isZh ? "EN" : "中文";
+langBtn.title = isZh ? "Switch to English" : "切換成中文"; // shown in the other language on purpose
+langBtn.onclick = () => setLang(isZh ? "en" : "zh");
 const renderUser = () => { startMenu.querySelector(".start-user-name").textContent = settings.username; };
 on("settings", renderUser); renderUser();
 api("/api/info").then((r) => r.json()).then((i) => {
@@ -46,7 +53,7 @@ document.getElementById("tray-theme").onclick = () => setTheme(settings.theme ==
 const clock = document.getElementById("clock");
 function tick() {
   const d = new Date();
-  clock.innerHTML = `${d.toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" })}<br><small>${d.toLocaleDateString("zh-TW")}</small>`;
+  clock.innerHTML = `${d.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" })}<br><small>${d.toLocaleDateString(LOCALE)}</small>`;
 }
 tick(); setInterval(tick, 10_000);
 
@@ -71,12 +78,12 @@ pInput.addEventListener("keydown", (e) => {
   const textEl = h("div");
   const chips = h("div");
   pOut.replaceChildren(chips, textEl);
-  textEl.innerHTML = "<span style='opacity:.6'>Nova 思考中…</span>";
+  textEl.innerHTML = `<span style='opacity:.6'>${t("Nova 思考中…")}</span>`;
   ai.ask(text, {
     onText: (t) => { reply += t; textEl.innerHTML = renderMarkdown(reply); pOut.scrollTop = pOut.scrollHeight; },
     onToolStart: (n) => chips.append(h("span", { class: "chip" }, `⚙ ${ai.TOOL_LABELS[n] || n}`)),
     onError: (m) => { textEl.textContent = `⚠ ${m}`; },
-    onDone: () => { if (!reply && !textEl.textContent.startsWith("⚠")) textEl.textContent = "✓ 完成"; },
+    onDone: () => { if (!reply && !textEl.textContent.startsWith("⚠")) textEl.textContent = t("✓ 完成"); },
   });
 });
 

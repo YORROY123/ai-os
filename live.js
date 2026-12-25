@@ -198,6 +198,7 @@ export async function liveStop() {
 export const liveStatus = () => ({ running: !!host && !!display, armed, display, sandbox: !!host?.sandbox });
 export async function liveForeground() { return host ? call("foreground") : ""; }
 export async function liveLabel(text) { if (host && display) await call("label", b64(String(text).slice(0, 80))); }
+export async function liveHint(text) { if (host && display) await call("hint", b64(String(text).slice(0, 80))); }
 
 // ---- computer toolset members ----
 const num = (v) => {
